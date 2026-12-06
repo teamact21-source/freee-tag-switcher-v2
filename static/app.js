@@ -53,9 +53,34 @@ function confirmModal(title, html, yes = 'OK', danger = false) {
 }
 function show(v) {
   $$('.view').forEach((el) => (el.hidden = el.id !== 'v-' + v));
+  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === v || (v === 'job' && t.dataset.view === 'main')));
+  syncRunbar();
   if (v === 'history') loadHistory();
   if (v === 'settings') loadSettings();
 }
+
+// ---------------- ステップ・実行バー ----------------
+function setStep(n) {
+  $$('#stepper li').forEach((li) => {
+    const k = Number(li.dataset.step);
+    li.classList.toggle('done', k < n); li.classList.toggle('active', k === n);
+  });
+}
+function refreshStep() {
+  if (!$('#resultCard').hidden) return setStep(3);
+  setStep(fromPick.value !== undefined && (toPick.value !== undefined || $('#tagMode').value === 'remove') ? 2 : 1);
+}
+function syncRunbar() { $('#runbar').hidden = $('#v-main').hidden || $('#resultCard').hidden; }
+function hideResults() { $('#resultCard').hidden = true; syncRunbar(); refreshStep(); }
+function setMode(dry) {
+  $('#dryRun').checked = dry;
+  document.body.classList.toggle('mode-real', !dry); document.body.classList.toggle('mode-dry', dry);
+  $('#modeDry').classList.toggle('on', dry); $('#modeReal').classList.toggle('on', !dry);
+  $('#modeDry').setAttribute('aria-checked', String(dry)); $('#modeReal').setAttribute('aria-checked', String(!dry));
+  counts();
+}
+$('#modeDry').onclick = () => setMode(true);
+$('#modeReal').onclick = () => setMode(false);
 
 // ---------------- 選択ピッカー（名前・ショートカットで検索できるコンボボックス） ----------------
 class Picker {
@@ -97,13 +122,14 @@ async function loadStatus() {
   const s = S.status;
   $('#companyLabel').textContent = s.linked ? (s.companyName || '事業所未選択') : '未連携';
   $('#companyLabel').classList.toggle('muted', !(s.linked && s.companyId));
+  $('#companyLabel').parentElement.classList.toggle('on', !!(s.linked && s.companyId));
   return s;
 }
 async function loadSettings() {
   const s = await loadStatus();
   $('#redirectUri').textContent = s.redirectUri;
   $('#clientId').value = s.clientId || '';
-  $('#linkState').textContent = s.linked ? '✅ 連携済み（リフレッシュトークンはキーチェーンに保存されています）'
+  $('#linkState').textContent = s.linked ? '✅ 連携済みです（リフレッシュトークンはキーチェーンに保存）'
     : s.hasCredentials ? '未連携です。「freee と連携する」を押してください。' : 'まず Client ID / Secret を保存してください。';
   $('#companySel').innerHTML = '';
   if (s.linked) {
@@ -184,12 +210,12 @@ function onTarget() {
   fromPick.emptyLabel = isTag ? '（すべての明細行）' : '（空欄）';
   toPick.emptyLabel = isTag ? '（なし）' : '（空欄にする）';
   fromPick.set(undefined); toPick.set(undefined);
-  $('#resultCard').hidden = true;
+  hideResults();
 }
 $('#target').onchange = onTarget;
-$('#tagMode').onchange = () => { $('#resultCard').hidden = true; };
-fromPick.onchange = toPick.onchange = () => { $('#resultCard').hidden = true; };
-$('#swap').onclick = () => { const a = fromPick.value; fromPick.set(toPick.value); toPick.set(a); };
+$('#tagMode').onchange = hideResults;
+fromPick.onchange = toPick.onchange = hideResults;
+$('#swap').onclick = () => { const a = fromPick.value; fromPick.set(toPick.value); toPick.set(a); hideResults(); };
 
 function currentSpec() {
   if (fromPick.value === undefined) throw new Error('「変更前」を選んでください');
@@ -210,17 +236,21 @@ function changeHtml(c) {
 
 $('#search').onclick = (e) => busy(e.currentTarget, async () => {
   const spec = currentSpec();
-  const r = await call('/api/search', {
+  $('#resultCard').hidden = false; $('#truncNote').hidden = true; syncRunbar(); setStep(2);
+  $('#dealTable tbody').innerHTML = Array.from({ length: 5 }, () => `<tr class="skeleton">${'<td><span></span></td>'.repeat(6)}</tr>`).join('');
+  let r;
+  try { r = await call('/api/search', {
     spec, startDate: $('#startDate').value, endDate: $('#endDate').value, type: $('#type').value,
     status: $('#status').value, accountItemId: accountPick.value || null, keyword: $('#keyword').value,
     onlyMatching: $('#onlyMatching').checked,
-  });
+  }); } catch (err) { hideResults(); throw err; }
   S.deals = r.deals; S.lastSpec = spec;
   S.selected = new Set(r.deals.filter((d) => d.changes.length && !d.locked).map((d) => d.id));
   $('#truncNote').hidden = !r.truncated;
   $('#truncNote').textContent = `⚠️ 取得上限（${r.fetched}件）に達しました。期間などで絞り込んでください。`;
-  $('#resultCard').hidden = false; $('#tableFilter').value = '';
-  renderDeals();
+  $('#tableFilter').value = '';
+  setMode(true); renderDeals(); setStep(3);
+  $('#resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   toast(`${r.fetched}件中 ${r.deals.length}件 が該当しました`);
 });
 function renderDeals() {
@@ -237,7 +267,7 @@ function renderDeals() {
       <td class="num">${yen(d.amount)}</td>
       <td>${esc(desc)}<br><small>${esc(memo)}</small></td>
       <td>${d.locked ? '<span class="warn">+更新行ありのため更新不可</span>' : d.changes.map(changeHtml).join('') || '<small class="muted">変更なし</small>'}</td></tr>`;
-  }).join('') || '<tr><td colspan="6" class="muted center">該当する取引はありません</td></tr>';
+  }).join('') || '<tr><td colspan="6" class="empty">🔍 該当する取引はありません。期間や絞り込み条件を変えてみてください。</td></tr>';
   $$('#dealTable tbody input').forEach((cb) => cb.addEventListener('change', () => {
     const id = Number(cb.dataset.id); cb.checked ? S.selected.add(id) : S.selected.delete(id); counts();
   }));
@@ -247,11 +277,15 @@ function counts() {
   $('#selCount').textContent = S.selected.size;
   $('#hitCount').textContent = S.deals.filter((d) => d.changes.length && !d.locked).length;
   const dry = $('#dryRun').checked;
-  $('#run').textContent = dry ? '▶ ドライラン実行' : `⚠️ 本番実行（${S.selected.size}件を変更）`;
-  $('#run').className = dry ? 'primary' : 'danger-btn';
+  const n = S.selected.size;
+  $('#run').textContent = dry ? '▶ ドライラン実行' : `⚠️ ${n}件を本番で変更`;
+  $('#run').className = (dry ? 'primary' : 'danger-btn') + ' big-btn';
+  $('#run').disabled = !n;
+  $('#runSummary').innerHTML = !n ? '取引を選んでください'
+    : dry ? `<b>${n}件</b> を試しに付け替えます。freee は変更されず、結果は CSV で保存されます。`
+      : `<b>${n}件</b> の取引を freee 上で変更します。実行後は履歴から元に戻せます。`;
 }
 $('#tableFilter').oninput = renderDeals;
-$('#dryRun').onchange = counts;
 $('#selAll').onclick = () => { $$('#dealTable tbody input:not(:disabled)').forEach((cb) => S.selected.add(Number(cb.dataset.id))); renderDeals(); };
 $('#selNone').onclick = () => { S.selected.clear(); renderDeals(); };
 
@@ -282,14 +316,17 @@ let watchSeq = 0; // 新しい監視を始めたら古いループは止める
 async function downloadCsv(runId) {
   // 合言葉は URL に載せずヘッダで送る（閲覧履歴・ダウンロード履歴に残さない）
   const res = await fetch(`/api/history/${encodeURIComponent(runId)}/csv`, { headers: { 'X-FTS-Token': TOKEN } });
-  if (!res.ok) return toast(`CSVを取得できませんでした (HTTP ${res.status})`, 'err');
+  if (!res.ok) { toast(`CSVを取得できませんでした (HTTP ${res.status})`, 'err'); return false; }
   const url = URL.createObjectURL(await res.blob());
   Object.assign(document.createElement('a'), { href: url, download: `freee_tag_${runId}.csv` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 async function watchJob(jobId, title, ctx) {
   const seq = ++watchSeq;
+  let autoSaved = false;
   show('job'); $('#jobTitle').textContent = title; $('#jobActions').innerHTML = ''; $('#jobCancel').hidden = false;
+  $('#jobCounts').innerHTML = ''; $('#jobTable tbody').innerHTML = ''; $('#bar').style.width = '0';
   $('#jobCancel').onclick = () => call(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {}).catch((e) => toast(e.message, 'err'));
   let fails = 0;
   for (;;) {
@@ -303,9 +340,11 @@ async function watchJob(jobId, title, ctx) {
       await new Promise((r) => setTimeout(r, 2000)); continue;
     }
     if (seq !== watchSeq) return;
+    $('#jobMode').textContent = j.dryRun ? '🧪 ドライラン（freee は変更していません）' : '⚠️ 本番（freee を変更）';
+    $('#jobMode').classList.toggle('real', !j.dryRun);
     $('#bar').style.width = (j.total ? (j.done / j.total) * 100 : 100) + '%';
     $('#jobText').textContent = `${j.done} / ${j.total} 件` + (j.finished ? (j.halted ? '　⛔ 安全のため途中で停止しました' : j.cancelled ? '　中止しました' : '　完了') : '　処理中…');
-    $('#jobCounts').innerHTML = Object.entries(j.counts).map(([k, n]) => `<span class="pill ${STATUS[k]?.[1] || ''}">${STATUS[k]?.[0] || esc(k)} ${esc(n)}</span>`).join('');
+    $('#jobCounts').innerHTML = Object.entries(j.counts).map(([k, n]) => `<div class="tile ${STATUS[k]?.[1] || ''}"><b>${esc(n)}</b><span>${STATUS[k]?.[0] || esc(k)}</span></div>`).join('');
     $('#jobTable tbody').innerHTML = j.results.map((r) => `<tr>
       <td>#${esc(r.dealId)}</td><td>${esc(r.issueDate)}</td>
       <td><span class="pill ${STATUS[r.status]?.[1] || ''}">${STATUS[r.status]?.[0] || esc(r.status)}</span></td>
@@ -316,6 +355,11 @@ async function watchJob(jobId, title, ctx) {
         '<button class="ghost" id="jaCsv">⬇ CSVログ</button>'];
       const clean = !j.halted && !j.cancelled && !j.counts.ERROR && !j.counts.UNKNOWN;
       if (j.warning) toast(j.warning, 'err');
+      // ドライランが終わったら、結果の CSV を自動で保存する
+      if (j.dryRun && j.kind === 'apply' && !autoSaved && j.results.length) {
+        autoSaved = true;
+        downloadCsv(jobId).then((ok) => ok && toast('📥 ドライランの結果を CSV で保存しました')).catch((e) => toast(e.message, 'err'));
+      }
       if (j.counts.STALE) toast(`${j.counts.STALE}件は確認後に内容が変わっていたため、更新していません`, 'err');
       if (j.dryRun && j.kind === 'apply' && clean && j.counts.DRY) acts.push('<button class="danger-btn" id="jaReal">⚠️ この内容で本番実行</button>');
       if (j.dryRun && j.kind === 'undo' && clean && j.counts.DRY) acts.push('<button class="danger-btn" id="jaRealUndo">⚠️ 本当に元に戻す</button>');
@@ -366,12 +410,16 @@ async function loadHistory() {
 // ---------------- プリセット ----------------
 function renderPresets() {
   const list = (S.status.presets || []).filter((p) => p.companyId === S.status.companyId);
-  $('#presetSel').innerHTML = '<option value="">— プリセットから呼び出し —</option>' +
-    list.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('');
+  $('#presetSel').innerHTML = list.length
+    ? `<option value="">保存した付け替えを呼び出す（${list.length}件）</option>` + list.map((p, i) => `<option value="${i}">${esc(p.name)}</option>`).join('')
+    : '<option value="">まだプリセットはありません</option>';
+  $('#presetSel').disabled = !list.length; $('#presetDel').disabled = !list.length;
+  $('#presetHint').hidden = !!list.length;
+  $('#presetHint').textContent = '💡 よく使う付け替えは、変更前・変更後を選んでから名前を付けて「保存」すると、次回からここで呼び出せます。';
   $('#presetSel').onchange = () => {
     const p = list[$('#presetSel').value]; if (!p) return;
     $('#target').value = p.spec.target; onTarget(); $('#tagMode').value = p.spec.tagMode;
-    fromPick.set(p.spec.from); toPick.set(p.spec.to); $('#presetName').value = p.name;
+    fromPick.set(p.spec.from); toPick.set(p.spec.to); $('#presetName').value = p.name; refreshStep();
   };
 }
 $('#presetSave').onclick = (e) => busy(e.currentTarget, async () => {

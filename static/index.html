@@ -4,138 +4,203 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="fts-token" content="{{LAUNCH_TOKEN}}">
+<meta name="color-scheme" content="light dark">
 <title>freee Tag Switcher v2</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="mode-dry">
 <header class="top">
-  <div class="brand">🏷 freee Tag Switcher <span class="ver">v2</span></div>
-  <div class="who">
-    <span id="companyLabel" class="pill muted">未連携</span>
-    <button class="ghost" data-view="history">🕘 履歴</button>
-    <button class="ghost" data-view="settings">⚙️ 設定</button>
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="30" height="30"><rect width="32" height="32" rx="9" fill="url(#lg)"/>
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f6bff"/><stop offset="1" stop-color="#22b8a6"/></linearGradient></defs>
+        <path d="M9 12h10l-3-3M23 20H13l3 3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </span>
+    <div class="brand-text"><b>freee Tag Switcher</b><small>取引タグの一括付け替え</small></div>
+    <span class="ver">v2</span>
   </div>
+  <nav class="tabs">
+    <button class="tab" data-view="main">🏷 付け替え</button>
+    <button class="tab" data-view="history">🕘 履歴</button>
+    <button class="tab" data-view="settings">⚙️ 設定</button>
+  </nav>
+  <div class="company"><span class="dot"></span><span id="companyLabel" class="muted">未連携</span></div>
 </header>
 
 <main>
   <!-- ========== 設定・連携 ========== -->
   <section id="v-settings" class="view" hidden>
-    <h2>⚙️ freee 連携</h2>
-    <div class="card">
-      <h3>1. freee アプリの情報</h3>
-      <p class="hint">コールバックURLには次の値を登録してください：<code id="redirectUri"></code>
-        <button class="mini" id="copyRedirect">コピー</button></p>
-      <label>Client ID<input id="clientId" autocomplete="off"></label>
-      <label>Client Secret<input id="clientSecret" type="password" autocomplete="off"
-             placeholder="保存済みなら空欄のままでOK"></label>
-      <button id="saveCred">保存（Secretはキーチェーンへ）</button>
-    </div>
-    <div class="card">
-      <h3>2. 連携</h3>
-      <p id="linkState" class="hint"></p>
-      <div class="row">
-        <button id="authAuto" class="primary">🔗 freee と連携する</button>
-        <button id="authOobToggle" class="ghost">コード貼り付け方式</button>
+    <div class="page-head"><h1>⚙️ freee 連携</h1><p class="lead">最初の1回だけ設定します。2回目からは起動するだけで使えます。</p></div>
+    <div class="settings-grid">
+      <div class="card step-card">
+        <div class="step-no">1</div>
+        <h3>freee アプリの情報</h3>
+        <p class="hint">freee のアプリ設定で、コールバックURLに次の値を登録してください。</p>
+        <div class="copybox"><code id="redirectUri"></code><button class="mini ghost" id="copyRedirect">コピー</button></div>
+        <label>Client ID<input id="clientId" autocomplete="off"></label>
+        <label>Client Secret<input id="clientSecret" type="password" autocomplete="off" placeholder="保存済みなら空欄のままでOK"></label>
+        <button id="saveCred" class="primary">保存（Secret はキーチェーンへ）</button>
       </div>
-      <div id="oobBox" hidden>
-        <p class="hint">コールバックURLが <code>urn:ietf:wg:oauth:2.0:oob</code> のアプリ用です。</p>
-        <button id="authOob">認可ページを開く</button>
-        <label>認可コード<input id="oobCode" autocomplete="off"></label>
-        <button id="oobSubmit">連携する</button>
+      <div class="card step-card">
+        <div class="step-no">2</div>
+        <h3>freee と連携</h3>
+        <p id="linkState" class="status-line"></p>
+        <div class="row">
+          <button id="authAuto" class="primary">🔗 freee と連携する</button>
+          <button id="authOobToggle" class="ghost">コード貼り付け方式</button>
+        </div>
+        <div id="oobBox" class="subbox" hidden>
+          <p class="hint">コールバックURLが <code>urn:ietf:wg:oauth:2.0:oob</code> のアプリ用です。</p>
+          <button id="authOob" class="ghost">認可ページを開く</button>
+          <label>認可コード<input id="oobCode" autocomplete="off"></label>
+          <button id="oobSubmit" class="primary">連携する</button>
+        </div>
       </div>
-    </div>
-    <div class="card">
-      <h3>3. 事業所</h3>
-      <div class="row"><select id="companySel"></select><button id="companySave">この事業所を使う</button></div>
+      <div class="card step-card">
+        <div class="step-no">3</div>
+        <h3>事業所</h3>
+        <p class="hint">付け替えを行う事業所を選びます。</p>
+        <select id="companySel"></select>
+        <button id="companySave" class="primary">この事業所を使う</button>
+      </div>
     </div>
     <div class="card danger-zone">
-      <h3>保存情報</h3>
+      <div><h3>保存している情報</h3><p class="hint">連携の解除や、保存した認証情報の削除ができます。実行履歴は残ります。</p></div>
       <div class="row">
         <button id="logout" class="ghost">連携を解除</button>
-        <button id="forget" class="ghost danger">Client ID/Secret も含めて全部消す</button>
+        <button id="forget" class="ghost danger">Client ID / Secret も含めて全部消す</button>
       </div>
     </div>
   </section>
 
   <!-- ========== メイン（付け替え） ========== -->
   <section id="v-main" class="view" hidden>
-    <div class="grid">
-      <div class="card">
-        <div class="between"><h3>① 何を付け替える？</h3><button id="reloadMasters" class="mini ghost" title="freee で追加・変更した取引先や品目を取り込みます">🔄 マスタ再読込</button></div>
-        <div class="row">
-          <select id="presetSel"><option value="">— プリセットから呼び出し —</option></select>
-          <button id="presetDel" class="mini ghost" title="選択中のプリセットを削除">🗑</button>
-        </div>
+    <ol class="stepper" id="stepper">
+      <li data-step="1"><span>1</span>付け替え内容</li>
+      <li data-step="2"><span>2</span>対象を検索</li>
+      <li data-step="3"><span>3</span>確認して実行</li>
+      <li data-step="4"><span>4</span>結果</li>
+    </ol>
+
+    <div class="card hero">
+      <div class="card-head">
+        <h2><span class="no">1</span>何を付け替える？</h2>
+        <button id="reloadMasters" class="mini ghost" title="freee で追加・変更した取引先や品目を取り込みます">🔄 マスタ再読込</button>
+      </div>
+      <div class="kind-row">
         <label>タグ種別<select id="target"></select></label>
         <label id="tagModeWrap" hidden>メモタグの操作
           <select id="tagMode"><option value="replace">置換</option><option value="add">追加</option><option value="remove">削除</option></select>
         </label>
-        <label>変更前<div class="picker" id="fromPick"></div></label>
-        <div class="swap"><button id="swap" class="mini ghost" title="変更前と変更後を入れ替え">⇅</button></div>
-        <label>変更後<div class="picker" id="toPick"></div></label>
-        <div class="row"><input id="presetName" placeholder="プリセット名"><button id="presetSave" class="mini">💾 保存</button></div>
       </div>
-      <div class="card">
-        <h3>② どの取引から探す？</h3>
-        <div class="row2">
-          <label>発生日（から）<input type="date" id="startDate"></label>
-          <label>発生日（まで）<input type="date" id="endDate"></label>
+      <div class="swap-board">
+        <div class="side from">
+          <div class="side-label">変更前</div>
+          <div class="picker big" id="fromPick"></div>
         </div>
-        <div class="row2">
-          <label>収支<select id="type"><option value="">すべて</option><option value="income">収入</option><option value="expense">支出</option></select></label>
-          <label>決済状況<select id="status"><option value="">すべて</option><option value="unsettled">未決済</option><option value="settled">完了</option></select></label>
+        <button id="swap" class="arrow" title="変更前と変更後を入れ替え" aria-label="変更前と変更後を入れ替え">
+          <span class="arr">➜</span><span class="sw">⇄</span>
+        </button>
+        <div class="side to">
+          <div class="side-label">変更後</div>
+          <div class="picker big" id="toPick"></div>
         </div>
-        <label>勘定科目<div class="picker" id="accountPick"></div></label>
-        <label>備考・管理番号に含む文字<input id="keyword"></label>
-        <label class="check"><input type="checkbox" id="onlyMatching" checked> 変更前の値を持つ取引だけ表示</label>
-        <button id="search" class="primary wide">🔍 検索してプレビュー</button>
+      </div>
+      <div class="preset-row">
+        <div class="preset-load">
+          <span class="preset-icon">💾</span>
+          <select id="presetSel"></select>
+          <button id="presetDel" class="icon-btn" title="選択中のプリセットを削除" aria-label="選択中のプリセットを削除">🗑</button>
+        </div>
+        <div class="preset-save">
+          <input id="presetName" placeholder="この付け替えに名前を付けて保存">
+          <button id="presetSave" class="ghost">保存</button>
+        </div>
+      </div>
+      <p id="presetHint" class="hint preset-hint" hidden></p>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2><span class="no">2</span>どの取引から探す？</h2></div>
+      <div class="filters">
+        <label>発生日（から）<input type="date" id="startDate"></label>
+        <label>発生日（まで）<input type="date" id="endDate"></label>
+        <label>収支<select id="type"><option value="">すべて</option><option value="income">収入</option><option value="expense">支出</option></select></label>
+        <label>決済状況<select id="status"><option value="">すべて</option><option value="unsettled">未決済</option><option value="settled">完了</option></select></label>
+        <label class="wide2">勘定科目<div class="picker" id="accountPick"></div></label>
+        <label class="wide2">備考・管理番号に含む文字<input id="keyword" placeholder="例：Amazon"></label>
+      </div>
+      <div class="search-row">
+        <label class="switch"><input type="checkbox" id="onlyMatching" checked><span class="track"></span>変更前の値を持つ取引だけ表示</label>
+        <button id="search" class="primary big-btn">🔍 検索してプレビュー</button>
       </div>
     </div>
 
     <div class="card" id="resultCard" hidden>
-      <div class="between">
-        <h3>③ 対象を確認（<span id="selCount">0</span> / <span id="hitCount">0</span> 件 選択）</h3>
+      <div class="card-head">
+        <h2><span class="no">3</span>対象を確認 <span class="count-chip"><b id="selCount">0</b> / <span id="hitCount">0</span> 件を選択</span></h2>
         <div class="row">
-          <input id="tableFilter" placeholder="一覧内を絞り込み">
+          <input id="tableFilter" class="filter-in" placeholder="一覧の中を絞り込み">
           <button id="selAll" class="mini ghost">全選択</button>
           <button id="selNone" class="mini ghost">全解除</button>
         </div>
       </div>
-      <p id="truncNote" class="warn" hidden></p>
+      <p id="truncNote" class="note warn" hidden></p>
       <div class="tablewrap"><table id="dealTable">
-        <thead><tr><th></th><th>発生日</th><th>取引先</th><th>金額</th><th>内容</th><th>変更内容（変更前 → 変更後）</th></tr></thead>
+        <thead><tr><th class="cb"></th><th>発生日</th><th>取引先</th><th class="num">金額</th><th>内容</th><th>変更内容（変更前 → 変更後）</th></tr></thead>
         <tbody></tbody>
       </table></div>
-      <div class="runbar">
-        <label class="check"><input type="checkbox" id="dryRun" checked> ドライラン（freeeは変更しない）</label>
-        <button id="run" class="danger-btn">▶ 実行</button>
+    </div>
+
+    <div class="runbar" id="runbar" hidden>
+      <div class="mode-switch" role="radiogroup" aria-label="実行モード">
+        <button id="modeDry" class="on" role="radio" aria-checked="true">🧪 ドライラン<small>freee は変更しない</small></button>
+        <button id="modeReal" role="radio" aria-checked="false">⚠️ 本番実行<small>freee を変更する</small></button>
       </div>
+      <input type="checkbox" id="dryRun" checked hidden>
+      <div class="run-summary" id="runSummary"></div>
+      <button id="run" class="primary big-btn">▶ 実行</button>
     </div>
   </section>
 
   <!-- ========== 実行中・結果 ========== -->
   <section id="v-job" class="view" hidden>
-    <h2 id="jobTitle"></h2>
-    <div class="progress"><div id="bar"></div></div>
-    <p id="jobText" class="hint"></p>
-    <div class="row"><button id="jobCancel" class="ghost">中止</button></div>
-    <div id="jobCounts" class="counts"></div>
-    <div class="tablewrap"><table id="jobTable">
-      <thead><tr><th>取引ID</th><th>発生日</th><th>結果</th><th>内容</th></tr></thead><tbody></tbody>
-    </table></div>
-    <div class="row" id="jobActions"></div>
+    <ol class="stepper" id="stepperJob">
+      <li class="done"><span>1</span>付け替え内容</li>
+      <li class="done"><span>2</span>対象を検索</li>
+      <li class="done"><span>3</span>確認して実行</li>
+      <li class="active"><span>4</span>結果</li>
+    </ol>
+    <div class="card job-card">
+      <div class="job-head">
+        <div><span id="jobMode" class="mode-badge"></span><h1 id="jobTitle"></h1></div>
+        <button id="jobCancel" class="ghost">中止</button>
+      </div>
+      <div class="progress"><div id="bar"></div></div>
+      <p id="jobText" class="job-text"></p>
+      <div id="jobCounts" class="tiles"></div>
+      <div class="row job-actions" id="jobActions"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>取引ごとの結果</h2></div>
+      <div class="tablewrap"><table id="jobTable">
+        <thead><tr><th>取引</th><th>発生日</th><th>結果</th><th>内容</th></tr></thead><tbody></tbody>
+      </table></div>
+    </div>
   </section>
 
   <!-- ========== 履歴 ========== -->
   <section id="v-history" class="view" hidden>
-    <div class="between"><h2>🕘 実行履歴</h2><button class="ghost" data-view="main">← 戻る</button></div>
-    <div class="tablewrap"><table id="histTable">
-      <thead><tr><th>日時</th><th>種類</th><th>内容</th><th>結果</th><th></th></tr></thead><tbody></tbody>
-    </table></div>
+    <div class="page-head"><h1>🕘 実行履歴</h1><p class="lead">選択中の事業所の実行記録です。本番実行はここから元に戻せます。</p></div>
+    <div class="card">
+      <div class="tablewrap tall"><table id="histTable">
+        <thead><tr><th>日時</th><th>種類</th><th>内容</th><th>結果</th><th></th></tr></thead><tbody></tbody>
+      </table></div>
+    </div>
   </section>
 </main>
 
-<div id="modal" class="modal" hidden><div class="modal-box">
+<div id="modal" class="modal" hidden><div class="modal-box" role="dialog" aria-modal="true">
   <h3 id="modalTitle"></h3><div id="modalBody"></div>
   <div class="row end"><button id="modalNo" class="ghost">キャンセル</button><button id="modalYes" class="primary">OK</button></div>
 </div></div>
