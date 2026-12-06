@@ -1,6 +1,8 @@
 """freee 会計 API クライアント（OAuth 2.0 + 指数バックオフ）。"""
 from __future__ import annotations
 
+import base64
+import hashlib
 import secrets
 import threading
 import time
@@ -21,6 +23,7 @@ MASTER_PAGE = 500
 MAX_DEALS = 5000
 MAX_RETRY = 5
 INTERVAL = 0.18
+AUTH_TTL = 600  # 認可ページを開いてからコードを交換するまでの猶予（秒）
 
 
 class FreeeError(Exception):
@@ -44,6 +47,17 @@ def summarize(text: str) -> str:
         return str(text)[:300]
 
 
+def pkce_challenge(verifier: str) -> str:
+    """PKCE (RFC 7636) の S256：BASE64URL(SHA256(verifier))、末尾の = なし。"""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)  # 86文字（43〜128文字の範囲内）
+    return verifier, pkce_challenge(verifier)
+
+
 class Client:
     """トークンはメモリに持ち、リフレッシュトークンだけキーチェーンに保存する。"""
 
@@ -51,8 +65,8 @@ class Client:
         self._lock = threading.RLock()
         self.access_token: str | None = None
         self.expires_at = 0.0
-        self._state: str | None = None
-        self._state_redirect: str | None = None
+        # 認可開始時に作った state / PKCE verifier（使い捨て・10分で失効）
+        self._pending: dict | None = None
         self.http = requests.Session()
 
     # ---------------- 認証 ----------------
@@ -74,23 +88,33 @@ class Client:
     def auth_url(self, redirect_uri: str) -> str:
         if not self.has_credentials():
             raise FreeeError("Client ID / Secret を先に保存してください。")
+        verifier, challenge = pkce_pair()
         params = {"response_type": "code", "client_id": self.client_id,
-                  "redirect_uri": redirect_uri, "prompt": "select_company"}
+                  "redirect_uri": redirect_uri, "prompt": "select_company",
+                  "code_challenge": challenge, "code_challenge_method": "S256"}
+        state = None
         if redirect_uri != OOB:
-            self._state = secrets.token_urlsafe(24)
-            self._state_redirect = redirect_uri
-            params["state"] = self._state
+            state = secrets.token_urlsafe(24)
+            params["state"] = state
+        with self._lock:
+            self._pending = {"redirect": redirect_uri, "state": state,
+                             "verifier": verifier, "at": time.time()}
         return AUTH_URL + "?" + urllib.parse.urlencode(params)
 
     def exchange_code(self, code: str, redirect_uri: str, state: str | None = None) -> None:
-        if redirect_uri != OOB:
-            # CSRF 対策：自分が発行した state だけ受け付け、使い捨てにする
-            if not state or not self._state or not secrets.compare_digest(state, self._state) \
-                    or redirect_uri != self._state_redirect:
+        with self._lock:
+            p = self._pending
+            if not p or p["redirect"] != redirect_uri or time.time() - p["at"] > AUTH_TTL:
+                raise FreeeError("連携の手続きが見つからないか、期限（10分）が切れました。"
+                                 "「freee と連携する」からやり直してください。")
+            # CSRF 対策：自分が発行した state だけ受け付ける（コード貼り付け方式は PKCE で代替）
+            if redirect_uri != OOB and not (
+                    state and secrets.compare_digest(state.encode(), p["state"].encode())):
                 raise FreeeError("認可レスポンスの state が一致しません。最初からやり直してください。")
-            self._state = None
-        self._token_request({"grant_type": "authorization_code", "code": code.strip(),
-                             "redirect_uri": redirect_uri})
+            self._pending = None  # 使い捨て
+        # PKCE：認可ページを開いたこのアプリだけが知る verifier で、横取りされたコードを無効化する
+        self._token_request({"grant_type": "authorization_code", "code": (code or "").strip(),
+                             "redirect_uri": redirect_uri, "code_verifier": p["verifier"]})
 
     def logout(self) -> None:
         with self._lock:
@@ -101,7 +125,7 @@ class Client:
     def forget_all(self) -> None:
         self.logout()
         store.set_secret("client_secret", None)
-        store.save_settings(client_id=None, company_id=None)
+        store.save_settings(client_id=None, company_id=None, company_name=None)
 
     def _token_request(self, params: dict) -> None:
         params = dict(params, client_id=self.client_id,

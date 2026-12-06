@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import secrets
 from functools import wraps
 from pathlib import Path
@@ -22,7 +23,29 @@ client = Client()
 # 起動ごとの合言葉。ページに埋め込み、API はこれが無いと受け付けない。
 # 他のサイトからローカルの API を叩かれる（CSRF）のを防ぐ。
 LAUNCH_TOKEN = secrets.token_urlsafe(32)
+# 画面を開くための鍵。起動時に開くブラウザの URL にだけ載せ、Cookie と引き換える。
+# 同じ Mac の他のプログラムが http://127.0.0.1:8770/ を読んで合言葉を盗むのを防ぐ。
+OPEN_KEY = secrets.token_urlsafe(32)
+SESSION = secrets.token_urlsafe(32)
+COOKIE = "fts_session"
+OPEN_URL = f"http://{HOST}:{PORT}/?k={OPEN_KEY}"
+RUN_ID = re.compile(r"[0-9a-f]{12}")
 _masters_cache: dict[int, dict] = {}
+
+
+def same(given: str | None, expected: str) -> bool:
+    """定数時間比較（非 ASCII が来ても例外にしない）。"""
+    return secrets.compare_digest((given or "").encode("utf-8"), expected.encode("utf-8"))
+
+
+def has_session() -> bool:
+    return same(request.cookies.get(COOKIE), SESSION)
+
+
+def run_id_of(raw: str) -> str:
+    if not RUN_ID.fullmatch(raw):
+        raise ValueError("履歴IDが不正です。")
+    return raw
 
 
 @app.before_request
@@ -35,7 +58,7 @@ def only_local():
 def api(fn):
     @wraps(fn)
     def wrapper(*a, **kw):
-        if not secrets.compare_digest(request.headers.get("X-FTS-Token", ""), LAUNCH_TOKEN):
+        if not (has_session() and same(request.headers.get("X-FTS-Token"), LAUNCH_TOKEN)):
             return jsonify(error="不正なリクエストです。画面を再読み込みしてください。"), 403
         try:
             return jsonify(fn(*a, **kw))
@@ -47,7 +70,8 @@ def api(fn):
 
 
 def body() -> dict:
-    return request.get_json(silent=True) or {}
+    b = request.get_json(silent=True)
+    return b if isinstance(b, dict) else {}
 
 
 def company_id() -> int:
@@ -68,8 +92,26 @@ def headers(resp):
 
 
 # ---------------- 画面 ----------------
+LOCKED_PAGE = """<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>freee Tag Switcher v2</title>
+<body style="font-family:sans-serif;max-width:40em;margin:4em auto;line-height:1.8">
+<h2>🔒 起動時に開いたタブからご利用ください</h2>
+<p>安全のため、この画面はアプリが起動時に自動で開いたタブでしか表示できません。</p>
+<p>タブを閉じてしまった場合は、ターミナルに表示されている URL を開くか、
+<code>start.command</code> で起動し直してください。</p></body></html>"""
+
+
 @app.get("/")
 def index():
+    if request.args.get("k") is not None:
+        if not same(request.args.get("k"), OPEN_KEY):
+            return LOCKED_PAGE, 403
+        # 鍵を Cookie に引き換え、アドレスバーからは消す。
+        # SameSite=Lax：freee からの戻り（/callback → /）でも送られる必要があるため Strict にはしない
+        resp = redirect("/")
+        resp.set_cookie(COOKIE, SESSION, httponly=True, samesite="Lax", path="/")
+        return resp
+    if not has_session():
+        return LOCKED_PAGE, 403
     html = (STATIC / "index.html").read_text("utf-8")
     return html.replace("{{LAUNCH_TOKEN}}", LAUNCH_TOKEN)
 
@@ -80,8 +122,9 @@ def callback():
         return redirect("/?auth_error=" + "denied")
     try:
         client.exchange_code(request.args.get("code", ""), REDIRECT_URI, request.args.get("state"))
-    except FreeeError:
+    except Exception:  # noqa: BLE001 - 通信エラー等も含め、画面にはエラーとして返す
         return redirect("/?auth_error=state")
+    _masters_cache.clear()
     return redirect("/?linked=1")
 
 
@@ -100,7 +143,9 @@ def status():
 @api
 def credentials():
     b = body()
-    if not (b.get("clientId") or "").strip():
+    if not isinstance(b.get("clientId"), str) or not isinstance(b.get("clientSecret") or "", str):
+        raise ValueError("入力内容が不正です。")
+    if not b["clientId"].strip():
         raise ValueError("Client ID を入力してください。")
     if not b.get("clientSecret") and not store.get_secret("client_secret"):
         raise ValueError("Client Secret を入力してください。")
@@ -117,7 +162,11 @@ def auth_start():
 @app.post("/api/auth/code")
 @api
 def auth_code():
-    client.exchange_code(body().get("code", ""), OOB)
+    code = body().get("code")
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("認可コードを入力してください。")
+    client.exchange_code(code, OOB)
+    _masters_cache.clear()
     return {"ok": True}
 
 
@@ -125,6 +174,7 @@ def auth_code():
 @api
 def logout():
     client.logout()
+    _masters_cache.clear()
     return {"ok": True}
 
 
@@ -147,7 +197,10 @@ def companies():
 @api
 def select_company():
     b = body()
-    store.save_settings(company_id=int(b["id"]), company_name=b.get("name", ""))
+    cid = tagops.norm_id(b.get("id"))
+    if cid is None:
+        raise ValueError("事業所を選択してください。")
+    store.save_settings(company_id=cid, company_name=str(b.get("name") or ""))
     return {"ok": True}
 
 
@@ -267,6 +320,7 @@ def history():
 @app.get("/api/history/<run_id>")
 @api
 def history_detail(run_id):
+    run_id = run_id_of(run_id)
     return {"run": store.get_run(run_id), "results": store.run_results(run_id)}
 
 
@@ -276,7 +330,7 @@ def undo(run_id):
     b = body()
     if not isinstance(b.get("dryRun"), bool):
         raise ValueError("dryRun の指定が必要です。")
-    src = store.get_run(run_id)
+    src = store.get_run(run_id_of(run_id))
     if not src or src["dry_run"] or src["kind"] != "apply":
         raise ValueError("元に戻せるのは本番実行した付け替えだけです。")
     if src["company_id"] != company_id():
@@ -296,19 +350,21 @@ def undo(run_id):
 
 @app.get("/api/history/<run_id>/csv")
 def history_csv(run_id):
-    if not secrets.compare_digest(request.args.get("t", ""), LAUNCH_TOKEN):
+    if not (has_session() and same(request.args.get("t"), LAUNCH_TOKEN)):
         abort(403)
+    if not RUN_ID.fullmatch(run_id):
+        abort(404)
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["取引ID", "発生日", "結果", "明細行ID", "項目", "変更前", "変更後", "エラー"])
 
     def safe(v):  # Excel の数式インジェクション対策
         s = "" if v is None else (",".join(map(str, v)) if isinstance(v, list) else str(v))
-        return "'" + s if s[:1] in ("=", "+", "-", "@") else s
+        return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
     for r in store.run_results(run_id):
         for c in r["changes"] or [{}]:
-            w.writerow([r["deal_id"], r["issue_date"], r["status"], c.get("detailId") or "(ヘッダ)",
-                        c.get("label", ""), safe(c.get("before")), safe(c.get("after")), safe(r["error"])])
+            w.writerow([r["deal_id"], safe(r["issue_date"]), safe(r["status"]), c.get("detailId") or "(ヘッダ)",
+                        safe(c.get("label", "")), safe(c.get("before")), safe(c.get("after")), safe(r["error"])])
     return Response("﻿" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=freee_tag_{run_id}.csv"})
 
@@ -319,7 +375,7 @@ def history_csv(run_id):
 def presets():
     b = body()
     cid = company_id()
-    name = (b.get("name") or "").strip()
+    name = str(b.get("name") or "").strip()[:100]
     items = [p for p in store.load_settings().get("presets", [])
              if not (p.get("name") == name and p.get("companyId") == cid)]
     if not b.get("delete"):

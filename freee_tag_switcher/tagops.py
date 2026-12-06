@@ -55,6 +55,8 @@ def norm_id(v: Any) -> int | None:
 
 
 def validate_spec(spec: dict) -> dict:
+    if not isinstance(spec, dict):
+        raise SpecError("付け替えの指定が不正です")
     target = spec.get("target")
     if target not in TARGETS:
         raise SpecError("タグ種別が不正です")

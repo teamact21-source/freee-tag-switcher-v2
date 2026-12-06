@@ -285,7 +285,7 @@ async function watchJob(jobId, title, ctx) {
     try { j = await call(`/api/jobs/${jobId}`); } catch (e) { toast(e.message, 'err'); await new Promise((r) => setTimeout(r, 2000)); continue; }
     $('#bar').style.width = (j.total ? (j.done / j.total) * 100 : 100) + '%';
     $('#jobText').textContent = `${j.done} / ${j.total} 件` + (j.finished ? (j.halted ? '　⛔ 安全のため途中で停止しました' : j.cancelled ? '　中止しました' : '　完了') : '　処理中…');
-    $('#jobCounts').innerHTML = Object.entries(j.counts).map(([k, n]) => `<span class="pill ${STATUS[k]?.[1] || ''}">${STATUS[k]?.[0] || k} ${n}</span>`).join('');
+    $('#jobCounts').innerHTML = Object.entries(j.counts).map(([k, n]) => `<span class="pill ${STATUS[k]?.[1] || ''}">${STATUS[k]?.[0] || esc(k)} ${esc(n)}</span>`).join('');
     $('#jobTable tbody').innerHTML = j.results.map((r) => `<tr>
       <td>#${esc(r.dealId)}</td><td>${esc(r.issueDate)}</td>
       <td><span class="pill ${STATUS[r.status]?.[1] || ''}">${STATUS[r.status]?.[0] || esc(r.status)}</span></td>
