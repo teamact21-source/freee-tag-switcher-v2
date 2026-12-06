@@ -85,7 +85,8 @@ def company_id() -> int:
 def headers(resp):
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; "
+        "base-uri 'none'; object-src 'none'; form-action 'self'")
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -118,6 +119,8 @@ def index():
 
 @app.get("/callback")
 def callback():
+    if not has_session():  # 起動時に開いたブラウザ以外からの戻りは受け付けない
+        return LOCKED_PAGE, 403
     if request.args.get("error"):
         return redirect("/?auth_error=" + "denied")
     try:
@@ -142,6 +145,7 @@ def status():
 @app.post("/api/credentials")
 @api
 def credentials():
+    jobs.ensure_idle()
     b = body()
     if not isinstance(b.get("clientId"), str) or not isinstance(b.get("clientSecret") or "", str):
         raise ValueError("入力内容が不正です。")
@@ -156,12 +160,14 @@ def credentials():
 @app.post("/api/auth/start")
 @api
 def auth_start():
+    jobs.ensure_idle()
     return {"url": client.auth_url(OOB if body().get("mode") == "oob" else REDIRECT_URI)}
 
 
 @app.post("/api/auth/code")
 @api
 def auth_code():
+    jobs.ensure_idle()
     code = body().get("code")
     if not isinstance(code, str) or not code.strip():
         raise ValueError("認可コードを入力してください。")
@@ -173,6 +179,7 @@ def auth_code():
 @app.post("/api/logout")
 @api
 def logout():
+    jobs.ensure_idle()
     client.logout()
     _masters_cache.clear()
     return {"ok": True}
@@ -181,6 +188,7 @@ def logout():
 @app.post("/api/forget")
 @api
 def forget():
+    jobs.ensure_idle()
     client.forget_all()
     _masters_cache.clear()
     return {"ok": True}
@@ -196,6 +204,7 @@ def companies():
 @app.post("/api/company")
 @api
 def select_company():
+    jobs.ensure_idle()
     b = body()
     cid = tagops.norm_id(b.get("id"))
     if cid is None:
@@ -280,15 +289,59 @@ def _ids(raw) -> list[int]:
     return ids
 
 
+def checked_company(b: dict) -> int:
+    """画面が想定している事業所と、いま選ばれている事業所が同じことを確かめる（別タブでの切替対策）。"""
+    cid = company_id()
+    if tagops.norm_id(b.get("companyId")) != cid:
+        raise ValueError("事業所が切り替わっています。画面を再読み込みして、検索からやり直してください。")
+    return cid
+
+
+def dry_run_changes(run_id: object, kind: str, cid: int, undo_of: str | None = None) -> dict[int, list]:
+    """ドライランで確認した取引ごとの差分。本番はこれと一致した取引だけを更新する。"""
+    src = store.get_run(run_id_of(str(run_id or "")))
+    if not src or not src["dry_run"] or src["kind"] != kind or src["company_id"] != cid \
+            or (undo_of is not None and src["undo_of"] != undo_of):
+        raise ValueError("確認に使ったドライランが見つかりません。もう一度ドライランしてください。")
+    return {r["deal_id"]: r["changes"] for r in store.run_results(src["id"]) if r["status"] == "DRY"}
+
+
+def client_changes(raw: object, ids: list[int]) -> dict[int, list]:
+    """画面のプレビューで確認した差分（検索結果から直接本番実行するとき）。"""
+    if not isinstance(raw, dict):
+        raise ValueError("本番実行には、確認した差分が必要です。")
+    out: dict[int, list] = {}
+    for k, v in raw.items():
+        n = tagops.norm_id(k)
+        if not isinstance(v, list) or not all(isinstance(c, dict) for c in v):
+            raise ValueError("確認した差分の形式が不正です。")
+        if n in ids:  # 選んでいない取引の差分は使わない
+            out[n] = v
+    return out
+
+
 @app.post("/api/run")
 @api
 def run():
     b = body()
     if not isinstance(b.get("dryRun"), bool):
         raise ValueError("dryRun の指定が必要です。")
+    cid = checked_company(b)
     spec = tagops.validate_spec(b.get("spec") or {})
-    job = jobs.start(client, "apply", company_id(), _ids(b.get("dealIds")), b["dryRun"], spec,
-                     lambda deal: (*tagops.apply_spec(deal, spec), []))
+    ids = _ids(b.get("dealIds"))
+    expected = None
+    if not b["dryRun"]:
+        if b.get("fromRun"):
+            src = store.get_run(run_id_of(str(b["fromRun"])))
+            if not src or src["spec"] != spec:
+                raise ValueError("ドライランと付け替え内容が違います。もう一度ドライランしてください。")
+            expected = dry_run_changes(b["fromRun"], "apply", cid)
+        else:
+            expected = client_changes(b.get("expected"), ids)
+        if not set(ids) <= set(expected):
+            raise ValueError("確認していない取引が含まれています。")
+    job = jobs.start(client, "apply", cid, ids, b["dryRun"], spec,
+                     lambda deal: (*tagops.apply_spec(deal, spec), []), expected=expected)
     return {"jobId": job.id}
 
 
@@ -314,14 +367,22 @@ def job_cancel(job_id):
 @app.get("/api/history")
 @api
 def history():
-    return {"runs": store.list_runs(store.load_settings().get("company_id"))}
+    return {"runs": store.list_runs(company_id())}
+
+
+def own_run(run_id: str) -> dict:
+    """選択中の事業所の履歴だけを扱う。"""
+    run = store.get_run(run_id_of(run_id))
+    if not run or run["company_id"] != company_id():
+        raise ValueError("この事業所の履歴ではありません。")
+    return run
 
 
 @app.get("/api/history/<run_id>")
 @api
 def history_detail(run_id):
-    run_id = run_id_of(run_id)
-    return {"run": store.get_run(run_id), "results": store.run_results(run_id)}
+    run = own_run(run_id)
+    return {"run": run, "results": store.run_results(run["id"])}
 
 
 @app.post("/api/history/<run_id>/undo")
@@ -333,7 +394,7 @@ def undo(run_id):
     src = store.get_run(run_id_of(run_id))
     if not src or src["dry_run"] or src["kind"] != "apply":
         raise ValueError("元に戻せるのは本番実行した付け替えだけです。")
-    if src["company_id"] != company_id():
+    if src["company_id"] != checked_company(b):
         raise ValueError("実行した事業所に切り替えてから元に戻してください。")
     # UNKNOWN も対象に含める（現在値が変更後なら戻す・違えば触らない）
     targets = {r["deal_id"]: r["changes"] for r in store.run_results(run_id)
@@ -343,16 +404,25 @@ def undo(run_id):
 
     def plan(deal):
         return tagops.apply_undo(deal, targets[int(deal["id"])])
+    expected = None
+    if not b["dryRun"]:
+        expected = dry_run_changes(b.get("fromRun"), "undo", src["company_id"], undo_of=src["id"])
+        targets = {k: v for k, v in targets.items() if k in expected}
+        if not targets:
+            raise ValueError("ドライランで元に戻せる取引がありませんでした。")
     job = jobs.start(client, "undo", src["company_id"], list(targets), b["dryRun"],
-                     src["spec"], plan, undo_of=run_id)
+                     src["spec"], plan, undo_of=src["id"], expected=expected)
     return {"jobId": job.id}
 
 
 @app.get("/api/history/<run_id>/csv")
 def history_csv(run_id):
-    if not (has_session() and same(request.args.get("t"), LAUNCH_TOKEN)):
+    # 合言葉は URL ではなくヘッダで受け取る（閲覧履歴・ダウンロード履歴に残さない）
+    if not (has_session() and same(request.headers.get("X-FTS-Token"), LAUNCH_TOKEN)):
         abort(403)
-    if not RUN_ID.fullmatch(run_id):
+    try:
+        run_id = own_run(run_id)["id"]
+    except ValueError:
         abort(404)
     buf = io.StringIO()
     w = csv.writer(buf)
@@ -360,12 +430,12 @@ def history_csv(run_id):
 
     def safe(v):  # Excel の数式インジェクション対策
         s = "" if v is None else (",".join(map(str, v)) if isinstance(v, list) else str(v))
-        return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+        return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else s
     for r in store.run_results(run_id):
         for c in r["changes"] or [{}]:
             w.writerow([r["deal_id"], safe(r["issue_date"]), safe(r["status"]), c.get("detailId") or "(ヘッダ)",
                         safe(c.get("label", "")), safe(c.get("before")), safe(c.get("after")), safe(r["error"])])
-    return Response("﻿" + buf.getvalue(), mimetype="text/csv",
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=freee_tag_{run_id}.csv"})
 
 

@@ -67,7 +67,15 @@ class Client:
         self.expires_at = 0.0
         # 認可開始時に作った state / PKCE verifier（使い捨て・10分で失効）
         self._pending: dict | None = None
-        self.http = requests.Session()
+        self._generation = 0
+        # requests.Session はスレッド間で共有しない（画面の操作と実行ジョブが同時に通信するため）
+        self._local = threading.local()
+
+    @property
+    def http(self) -> requests.Session:
+        if not hasattr(self._local, "http"):
+            self._local.http = requests.Session()
+        return self._local.http
 
     # ---------------- 認証 ----------------
     @property
@@ -118,6 +126,8 @@ class Client:
 
     def logout(self) -> None:
         with self._lock:
+            self._pending = None  # 解除前に始めた認可手続きも無効にする
+            self._generation += 1  # 解除前に始まったトークン交換の応答は保存しない
             self.access_token = None
             self.expires_at = 0
             store.set_secret("refresh_token", None)
@@ -130,12 +140,28 @@ class Client:
     def _token_request(self, params: dict) -> None:
         params = dict(params, client_id=self.client_id,
                       client_secret=store.get_secret("client_secret"))
-        r = self.http.post(TOKEN_URL, data=params, timeout=30)
+        with self._lock:
+            gen = self._generation
+        try:
+            r = self.http.post(TOKEN_URL, data=params, timeout=30)
+        except requests.RequestException as e:
+            raise FreeeError(f"freee に接続できませんでした。時間をおいて再度お試しください: {e}")
+        if r.status_code == 429 or r.status_code >= 500:
+            # 一時障害。トークンはまだ有効かもしれないので「要再連携」扱いにしない
+            raise FreeeError(f"freee が一時的に応答できません (HTTP {r.status_code})。時間をおいて再度お試しください。",
+                             r.status_code)
         if not r.ok:
             raise AuthRequired(f"トークン取得に失敗しました (HTTP {r.status_code}): {summarize(r.text)}",
                                r.status_code)
-        j = r.json()
+        try:
+            j = r.json()
+            if not isinstance(j, dict) or not isinstance(j.get("access_token"), str):
+                raise ValueError
+        except ValueError:
+            raise FreeeError("トークン応答の形式が不正です。時間をおいて再度お試しください。", r.status_code)
         with self._lock:
+            if gen != self._generation:
+                raise AuthRequired("連携を解除したため、この連携は取り消しました。")
             self.access_token = j["access_token"]
             self.expires_at = time.time() + j.get("expires_in", 21600) - 300
             # リフレッシュトークンは使うたびに新しい値になる。必ず上書きする（最大の落とし穴）
@@ -149,10 +175,12 @@ class Client:
                 raise AuthRequired("freee と未連携です。連携してください。")
             try:
                 self._token_request({"grant_type": "refresh_token", "refresh_token": rt})
-            except AuthRequired:
-                # 失効したリフレッシュトークンは捨てて再連携へ
-                store.set_secret("refresh_token", None)
-                self.access_token = None
+            except AuthRequired as e:
+                # freee が「このリフレッシュトークンは無効」と答えたときだけ捨てて再連携へ。
+                # 5xx などの一時障害では、有効なトークンを消さずに残す
+                if e.status in (400, 401):
+                    store.set_secret("refresh_token", None)
+                    self.access_token = None
                 raise
 
     def token(self) -> str:

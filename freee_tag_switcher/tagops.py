@@ -43,8 +43,8 @@ class SpecError(ValueError):
 def norm_id(v: Any) -> int | None:
     if v is None or v == "" or v == 0:
         return None
-    if isinstance(v, bool):
-        raise SpecError("IDが不正です")
+    if isinstance(v, (bool, float)):  # 1.9 → 1 のような切り捨てを防ぐ
+        raise SpecError(f"IDが不正です: {v!r}")
     try:
         n = int(v)
     except (TypeError, ValueError):

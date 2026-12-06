@@ -255,7 +255,7 @@ $('#dryRun').onchange = counts;
 $('#selAll').onclick = () => { $$('#dealTable tbody input:not(:disabled)').forEach((cb) => S.selected.add(Number(cb.dataset.id))); renderDeals(); };
 $('#selNone').onclick = () => { S.selected.clear(); renderDeals(); };
 
-$('#run').onclick = async () => {
+$('#run').onclick = (e) => busy(e.currentTarget, async () => {
   if (!S.selected.size) return toast('取引を選択してください', 'err');
   const dry = $('#dryRun').checked;
   const spec = S.lastSpec;
@@ -265,24 +265,44 @@ $('#run').onclick = async () => {
      <p>対象：<b>${S.selected.size}件</b></p>${dry ? '<p class="muted">freee は変更されません。</p>' : '<p class="warn">実行後は「履歴」から元に戻せます。</p>'}`,
     dry ? '実行' : '変更する', !dry);
   if (!ok) return;
-  try {
-    const { jobId } = await call('/api/run', { spec, dealIds: [...S.selected], dryRun: dry });
-    watchJob(jobId, dry ? '🧪 ドライラン' : '🛫 付け替え実行', { spec, ids: [...S.selected] });
-  } catch (e) { toast(e.message, 'err'); }
-};
+  const ids = [...S.selected];
+  // 本番は、画面で確認した差分と一致する取引だけをサーバーが更新する
+  const expected = dry ? undefined : Object.fromEntries(S.deals.filter((d) => S.selected.has(d.id)).map((d) => [d.id, d.changes]));
+  const { jobId } = await call('/api/run', { spec, dealIds: ids, dryRun: dry, companyId: S.status.companyId, expected });
+  watchJob(jobId, dry ? '🧪 ドライラン' : '🛫 付け替え実行', { spec, ids });
+});
 function fieldOf(target) {
   return target === 'tag' ? 'tag_ids' : target.startsWith('partner') ? 'partner_id'
     : target.startsWith('segment') ? `${target}_tag_id` : `${target}_id`;
 }
 
 // ---------------- ジョブ監視 ----------------
-const STATUS = { OK: ['成功', 'ok'], DRY: ['ドライラン', 'dry'], SKIP: ['対象外', 'muted'], ERROR: ['エラー', 'err'], UNKNOWN: ['結果不明', 'err'], PENDING: ['処理中', 'muted'] };
+const STATUS = { OK: ['成功', 'ok'], DRY: ['ドライラン', 'dry'], SKIP: ['対象外', 'muted'], ERROR: ['エラー', 'err'], UNKNOWN: ['結果不明', 'err'], PENDING: ['処理中', 'muted'], STALE: ['要再確認', 'err'] };
+let watchSeq = 0; // 新しい監視を始めたら古いループは止める
+async function downloadCsv(runId) {
+  // 合言葉は URL に載せずヘッダで送る（閲覧履歴・ダウンロード履歴に残さない）
+  const res = await fetch(`/api/history/${encodeURIComponent(runId)}/csv`, { headers: { 'X-FTS-Token': TOKEN } });
+  if (!res.ok) return toast(`CSVを取得できませんでした (HTTP ${res.status})`, 'err');
+  const url = URL.createObjectURL(await res.blob());
+  Object.assign(document.createElement('a'), { href: url, download: `freee_tag_${runId}.csv` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 async function watchJob(jobId, title, ctx) {
+  const seq = ++watchSeq;
   show('job'); $('#jobTitle').textContent = title; $('#jobActions').innerHTML = ''; $('#jobCancel').hidden = false;
-  $('#jobCancel').onclick = () => call(`/api/jobs/${jobId}/cancel`, {});
+  $('#jobCancel').onclick = () => call(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {}).catch((e) => toast(e.message, 'err'));
+  let fails = 0;
   for (;;) {
+    if (seq !== watchSeq || $('#v-job').hidden) return; // 別の監視が始まった・画面を離れた
     let j;
-    try { j = await call(`/api/jobs/${jobId}`); } catch (e) { toast(e.message, 'err'); await new Promise((r) => setTimeout(r, 2000)); continue; }
+    try { j = await call(`/api/jobs/${encodeURIComponent(jobId)}`); fails = 0; } catch (e) {
+      if (++fails >= 5) {
+        $('#jobText').textContent = '⚠️ アプリと通信できません。アプリが動いているか確認し、🕘 履歴で結果を確認してください。';
+        return toast(e.message, 'err');
+      }
+      await new Promise((r) => setTimeout(r, 2000)); continue;
+    }
+    if (seq !== watchSeq) return;
     $('#bar').style.width = (j.total ? (j.done / j.total) * 100 : 100) + '%';
     $('#jobText').textContent = `${j.done} / ${j.total} 件` + (j.finished ? (j.halted ? '　⛔ 安全のため途中で停止しました' : j.cancelled ? '　中止しました' : '　完了') : '　処理中…');
     $('#jobCounts').innerHTML = Object.entries(j.counts).map(([k, n]) => `<span class="pill ${STATUS[k]?.[1] || ''}">${STATUS[k]?.[0] || esc(k)} ${esc(n)}</span>`).join('');
@@ -293,29 +313,33 @@ async function watchJob(jobId, title, ctx) {
     if (j.finished) {
       $('#jobCancel').hidden = true;
       const acts = [`<button class="ghost" id="jaBack">← 付け替え画面へ</button>`,
-        `<a class="btn ghost" href="/api/history/${jobId}/csv?t=${encodeURIComponent(TOKEN)}">⬇ CSVログ</a>`];
+        '<button class="ghost" id="jaCsv">⬇ CSVログ</button>'];
       const clean = !j.halted && !j.cancelled && !j.counts.ERROR && !j.counts.UNKNOWN;
+      if (j.warning) toast(j.warning, 'err');
+      if (j.counts.STALE) toast(`${j.counts.STALE}件は確認後に内容が変わっていたため、更新していません`, 'err');
       if (j.dryRun && j.kind === 'apply' && clean && j.counts.DRY) acts.push('<button class="danger-btn" id="jaReal">⚠️ この内容で本番実行</button>');
       if (j.dryRun && j.kind === 'undo' && clean && j.counts.DRY) acts.push('<button class="danger-btn" id="jaRealUndo">⚠️ 本当に元に戻す</button>');
       if (!j.dryRun && j.kind === 'apply' && j.counts.OK) acts.push('<button class="ghost" id="jaUndo">↩ この実行を元に戻す</button>');
       $('#jobActions').innerHTML = acts.join('');
       $('#jaBack').onclick = () => { show('main'); if (!j.dryRun) $('#search').click(); };
-      if ($('#jaReal')) $('#jaReal').onclick = async () => {
+      $('#jaCsv').onclick = (e) => busy(e.currentTarget, () => downloadCsv(jobId));
+      if ($('#jaReal')) $('#jaReal').onclick = (e) => busy(e.currentTarget, async () => {
         const ids = j.results.filter((r) => r.status === 'DRY').map((r) => r.dealId);
-        if (!(await confirmModal('⚠️ 本番実行します', `<p>ドライランで変更予定だった <b>${ids.length}件</b> を freee に反映します。</p>`, '変更する', true))) return;
-        try { const r = await call('/api/run', { spec: ctx.spec, dealIds: ids, dryRun: false }); watchJob(r.jobId, '🛫 付け替え実行', ctx); } catch (e) { toast(e.message, 'err'); }
-      };
-      if ($('#jaUndo')) $('#jaUndo').onclick = () => startUndo(jobId);
-      if ($('#jaRealUndo')) $('#jaRealUndo').onclick = () => startUndo(ctx.undoOf, false);
+        if (!(await confirmModal('⚠️ 本番実行します', `<p>ドライランで変更予定だった <b>${ids.length}件</b> を freee に反映します。</p><p class="muted">ドライランの後に内容が変わった取引は、更新せずに「要再確認」になります。</p>`, '変更する', true))) return;
+        const r = await call('/api/run', { spec: ctx.spec, dealIds: ids, dryRun: false, companyId: S.status.companyId, fromRun: jobId });
+        watchJob(r.jobId, '🛫 付け替え実行', ctx);
+      });
+      if ($('#jaUndo')) $('#jaUndo').onclick = (e) => busy(e.currentTarget, () => startUndo(jobId));
+      if ($('#jaRealUndo')) $('#jaRealUndo').onclick = (e) => busy(e.currentTarget, () => startUndo(ctx.undoOf, false, jobId));
       return;
     }
     await new Promise((r) => setTimeout(r, 700));
   }
 }
-async function startUndo(runId, dry = true) {
+async function startUndo(runId, dry = true, fromRun = undefined) {
   if (!dry && !(await confirmModal('⚠️ 元に戻します', '<p>実行時の「変更後」の値のままになっている箇所だけを「変更前」に戻します。</p>', '元に戻す', true))) return;
   try {
-    const { jobId } = await call(`/api/history/${runId}/undo`, { dryRun: dry });
+    const { jobId } = await call(`/api/history/${encodeURIComponent(runId)}/undo`, { dryRun: dry, companyId: S.status.companyId, fromRun });
     watchJob(jobId, dry ? '🧪 元に戻す（ドライラン）' : '↩ 元に戻す', { undoOf: runId });
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -332,10 +356,11 @@ async function loadHistory() {
     return `<tr><td>${esc(new Date(r.started_at * 1000).toLocaleString('ja-JP'))}</td><td>${kind}</td>
       <td>${esc(t?.[1] || '')}：${esc(S.masters ? nameOf(f, r.spec.from) : r.spec.from)} → ${esc(S.masters ? nameOf(f, r.spec.to) : r.spec.to)}</td>
       <td>${esc(sum)}${r.summary.halted ? ' ⛔' : ''}</td>
-      <td class="row"><a class="btn mini ghost" href="/api/history/${esc(r.id)}/csv?t=${encodeURIComponent(TOKEN)}">CSV</a>
+      <td class="row"><button class="mini ghost" data-csv="${esc(r.id)}">CSV</button>
       ${r.kind === 'apply' && !r.dry_run && r.summary.OK ? `<button class="mini ghost" data-undo="${esc(r.id)}">↩ 元に戻す</button>` : ''}</td></tr>`;
   }).join('') || '<tr><td colspan="5" class="muted center">まだ履歴はありません</td></tr>';
-  $$('[data-undo]').forEach((b) => (b.onclick = () => startUndo(b.dataset.undo)));
+  $$('[data-undo]').forEach((b) => (b.onclick = () => busy(b, () => startUndo(b.dataset.undo))));
+  $$('[data-csv]').forEach((b) => (b.onclick = () => busy(b, () => downloadCsv(b.dataset.csv))));
 }
 
 // ---------------- プリセット ----------------
