@@ -29,6 +29,7 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .between { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .between h3 { margin: 0; }
+.card > .between:first-child { margin-bottom: 14px; }
 button, .btn { font: inherit; cursor: pointer; border: 1px solid var(--line); background: #fff; color: var(--ink);
   padding: 9px 16px; border-radius: 8px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 button:hover, .btn:hover { border-color: #c5cad4; }

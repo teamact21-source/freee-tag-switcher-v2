@@ -144,20 +144,37 @@ async function enterMain() {
   const s = await loadStatus();
   if (!s.linked || !s.companyId) return show('settings');
   show('main');
-  if (!S.masters) {
-    toast('マスタを読み込んでいます…');
-    try { S.masters = await call('/api/masters'); } catch (e) { toast(e.message, 'err'); return; }
-    const m = S.masters;
-    m.seg1 = m.segments['1']; m.seg2 = m.segments['2']; m.seg3 = m.segments['3'];
-    S.names = {};
-    for (const [, , key] of TARGETS) S.names[key] = Object.fromEntries((m[key] || []).map((x) => [x.id, x.name]));
-    S.names.accountItems = Object.fromEntries(m.accountItems.map((x) => [x.id, x.name]));
-    $('#target').innerHTML = TARGETS.map(([v, l, key]) => `<option value="${v}" ${m[key] ? '' : 'disabled'}>${l}${m[key] ? '' : '（利用不可）'}</option>`).join('');
-    accountPick.setItems(m.accountItems);
-    onTarget();
-  }
+  if (!S.masters) await loadMasters(false);
   renderPresets();
 }
+async function loadMasters(reload) {
+  // 再読込でも選択中の内容は残す（消えたマスタだけ外れる）
+  const keep = S.masters ? { target: $('#target').value, tagMode: $('#tagMode').value,
+    from: fromPick.value, to: toPick.value, account: accountPick.value } : null;
+  toast(reload ? 'freee からマスタを読み直しています…' : 'マスタを読み込んでいます…');
+  let m;
+  try { m = await call('/api/masters' + (reload ? '?reload=1' : '')); } catch (e) { toast(e.message, 'err'); return; }
+  S.masters = m;
+  m.seg1 = m.segments['1']; m.seg2 = m.segments['2']; m.seg3 = m.segments['3'];
+  S.names = {};
+  for (const [, , key] of TARGETS) S.names[key] = Object.fromEntries((m[key] || []).map((x) => [x.id, x.name]));
+  S.names.accountItems = Object.fromEntries(m.accountItems.map((x) => [x.id, x.name]));
+  $('#target').innerHTML = TARGETS.map(([v, l, key]) => `<option value="${v}" ${m[key] ? '' : 'disabled'}>${l}${m[key] ? '' : '（利用不可）'}</option>`).join('');
+  accountPick.setItems(m.accountItems);
+  if (keep && m[TARGETS.find((t) => t[0] === keep.target)[2]]) {
+    $('#target').value = keep.target; onTarget(); $('#tagMode').value = keep.tagMode;
+    const has = (list, id) => id === undefined || id === null || list.some((x) => x.id === id);
+    const list = m[targetKey()];
+    if (has(list, keep.from)) fromPick.set(keep.from);
+    if (has(list, keep.to)) toPick.set(keep.to);
+    if (has(m.accountItems, keep.account)) accountPick.set(keep.account);
+  } else onTarget();
+  if (reload) {
+    const n = ['partners', 'items', 'sections', 'tags'].reduce((a, k) => a + m[k].length, 0);
+    toast(`マスタを読み直しました（取引先・品目・部門・メモタグ 計${n}件）`);
+  }
+}
+$('#reloadMasters').onclick = (e) => busy(e.currentTarget, () => loadMasters(true));
 function targetKey() { return TARGETS.find((t) => t[0] === $('#target').value)[2]; }
 function onTarget() {
   const items = S.masters[targetKey()] || [];
