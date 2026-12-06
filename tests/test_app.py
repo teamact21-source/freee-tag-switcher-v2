@@ -519,3 +519,27 @@ def test_logout_cancels_pending_auth(monkeypatch):
     c.logout()
     with pytest.raises(FreeeError):
         c.exchange_code("code", OOB)
+
+
+def test_csv_shows_names_and_ids(env, monkeypatch):
+    from freee_tag_switcher import app as appmod
+    c, _, tok = env
+    monkeypatch.setitem(appmod._masters_cache, 777, {
+        "items": [{"id": 20, "name": "PC周辺機器"}, {"id": 22, "name": "ソフトウェア"}],
+        "partners": [], "sections": [], "tags": [], "segments": {}})
+    run = post(c, tok, "/api/run", {"spec": {"target": "item", "from": 20, "to": 22},
+                                    "dealIds": [1], "dryRun": True}).get_json()["jobId"]
+    wait(c, tok, run)
+    rows = csv_get(c, tok, run).get_data(as_text=True).lstrip("\ufeff").splitlines()
+    assert rows[0].endswith("変更前ID,変更後ID")
+    assert ",ドライラン," in rows[1] and ",PC周辺機器,ソフトウェア,,20,22" in rows[1]
+
+
+def test_csv_falls_back_to_ids_without_masters(env):
+    from freee_tag_switcher import app as appmod
+    c, _, tok = env
+    appmod._masters_cache.pop(777, None)  # 偽 freee はマスタを返せない
+    run = post(c, tok, "/api/run", {"spec": {"target": "item", "from": 20, "to": 22},
+                                    "dealIds": [1], "dryRun": True}).get_json()["jobId"]
+    wait(c, tok, run)
+    assert ",#20,#22,,20,22" in csv_get(c, tok, run).get_data(as_text=True)

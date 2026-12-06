@@ -216,8 +216,11 @@ def select_company():
 @app.get("/api/masters")
 @api
 def masters():
-    cid = company_id()
-    if request.args.get("reload") or cid not in _masters_cache:
+    return master_data(company_id(), bool(request.args.get("reload")))
+
+
+def master_data(cid: int, reload: bool = False) -> dict:
+    if reload or cid not in _masters_cache:
         def pick(rows):
             return sorted(({"id": r["id"], "name": r.get("name") or r.get("long_name") or str(r["id"]),
                             "shortcut": r.get("shortcut1") or r.get("shortcut") or ""}
@@ -415,6 +418,34 @@ def undo(run_id):
     return {"jobId": job.id}
 
 
+STATUS_JA = {"OK": "成功", "DRY": "ドライラン", "SKIP": "対象外", "ERROR": "エラー",
+             "UNKNOWN": "結果不明", "PENDING": "処理中", "STALE": "要再確認"}
+FIELD_MASTER = {"partner_id": "partners", "item_id": "items", "section_id": "sections", "tag_ids": "tags"}
+
+
+def csv_namer(cid: int):
+    """CSV 用に ID を名前へ変換する。マスタが取れなければ ID のまま出す。"""
+    try:
+        m = master_data(cid)
+    except Exception:  # noqa: BLE001 - 名前が出せなくても CSV 自体は出す
+        m = {}
+
+    def lookup(key, n):
+        if key and key.startswith("segment_"):
+            rows = (m.get("segments") or {}).get(int(key[8])) or []
+        else:
+            rows = m.get(FIELD_MASTER.get(key, ""), []) or []
+        return next((x["name"] for x in rows if x["id"] == n), f"#{n}")
+
+    def name_of(field, v):
+        if isinstance(v, list):
+            return "、".join(lookup(field, t) for t in v) if v else "（なし）"
+        if v is None:
+            return "（空欄）"
+        return lookup(field, v)
+    return name_of
+
+
 @app.get("/api/history/<run_id>/csv")
 def history_csv(run_id):
     # 合言葉は URL ではなくヘッダで受け取る（閲覧履歴・ダウンロード履歴に残さない）
@@ -426,15 +457,19 @@ def history_csv(run_id):
         abort(404)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["取引ID", "発生日", "結果", "明細行ID", "項目", "変更前", "変更後", "エラー"])
+    w.writerow(["取引ID", "発生日", "結果", "明細行ID", "項目", "変更前", "変更後", "エラー", "変更前ID", "変更後ID"])
+    name_of = csv_namer(store.get_run(run_id)["company_id"])
 
     def safe(v):  # Excel の数式インジェクション対策
         s = "" if v is None else (",".join(map(str, v)) if isinstance(v, list) else str(v))
         return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") else s
     for r in store.run_results(run_id):
         for c in r["changes"] or [{}]:
-            w.writerow([r["deal_id"], safe(r["issue_date"]), safe(r["status"]), c.get("detailId") or "(ヘッダ)",
-                        safe(c.get("label", "")), safe(c.get("before")), safe(c.get("after")), safe(r["error"])])
+            field = c.get("field")
+            w.writerow([r["deal_id"], safe(r["issue_date"]), STATUS_JA.get(r["status"], safe(r["status"])),
+                        c.get("detailId") or "(ヘッダ)", safe(c.get("label", "")),
+                        safe(name_of(field, c.get("before"))) if c else "", safe(name_of(field, c.get("after"))) if c else "",
+                        safe(r["error"]), safe(c.get("before")), safe(c.get("after"))])
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
                     headers={"Content-Disposition": f"attachment; filename=freee_tag_{run_id}.csv"})
 

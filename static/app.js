@@ -67,11 +67,35 @@ function setStep(n) {
   });
 }
 function refreshStep() {
-  if (!$('#resultCard').hidden) return setStep(3);
-  setStep(fromPick.value !== undefined && (toPick.value !== undefined || $('#tagMode').value === 'remove') ? 2 : 1);
+  if ($('#page2').hidden) return setStep(1);
+  setStep($('#resultCard').hidden ? 2 : 3);
 }
-function syncRunbar() { $('#runbar').hidden = $('#v-main').hidden || $('#resultCard').hidden; }
-function hideResults() { $('#resultCard').hidden = true; syncRunbar(); refreshStep(); }
+function syncRunbar() { $('#runbar').hidden = $('#v-main').hidden || $('#page2').hidden || $('#resultCard').hidden; }
+function specOk() { try { currentSpec(); return true; } catch { return false; } }
+function goPage(n) {
+  if (n === 2) {
+    const spec = currentSpec(); // 未入力ならここでエラー表示
+    const t = TARGETS.find((x) => x[0] === spec.target)[1];
+    const f = fieldOf(spec.target);
+    const mode = spec.target === 'tag' ? `（${$('#tagMode').selectedOptions[0].textContent}）` : '';
+    $('#specText').innerHTML = `<span class="spec-kind">${esc(t)}${esc(mode)}</span>
+      <span class="before">${esc(nameOf(f, spec.from))}</span><span class="spec-arrow">→</span><span class="after">${esc(nameOf(f, spec.to))}</span>`;
+  }
+  $('#page1').hidden = n !== 1; $('#page2').hidden = n !== 2;
+  syncRunbar(); refreshStep(); window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function updateSpecCheck() {
+  $('#toSearch').disabled = !specOk();
+  $('#specCheck').textContent = specOk() ? '' : '変更前と変更後を選ぶと、次へ進めます。';
+}
+$('#toSearch').onclick = () => { try { goPage(2); } catch (e) { toast(e.message, 'err'); } };
+$('#backToSpec').onclick = () => goPage(1);
+$$('#stepper li').forEach((li) => { li.onclick = () => {
+  const k = Number(li.dataset.step);
+  if (k === 1) goPage(1);
+  else if (k <= 3 && specOk()) goPage(2);
+}; });
+function hideResults() { $('#resultCard').hidden = true; syncRunbar(); refreshStep(); updateSpecCheck(); }
 function setMode(dry) {
   $('#dryRun').checked = dry;
   document.body.classList.toggle('mode-real', !dry); document.body.classList.toggle('mode-dry', dry);
@@ -170,7 +194,7 @@ async function enterMain() {
   const s = await loadStatus();
   if (!s.linked || !s.companyId) return show('settings');
   show('main');
-  if (!S.masters) await loadMasters(false);
+  if (!S.masters) { await loadMasters(false); goPage(1); }
   renderPresets();
 }
 async function loadMasters(reload) {
@@ -194,7 +218,14 @@ async function loadMasters(reload) {
     if (has(list, keep.from)) fromPick.set(keep.from);
     if (has(list, keep.to)) toPick.set(keep.to);
     if (has(m.accountItems, keep.account)) accountPick.set(keep.account);
-  } else onTarget();
+  } else {
+    // 前回選んだタグ種別を復元（このタブを開いている間だけ記憶）
+    const last = sessionStorage.getItem('fts.target');
+    if (last && m[TARGETS.find((t) => t[0] === last)?.[2]]) $('#target').value = last;
+    onTarget();
+    const lastMode = sessionStorage.getItem('fts.tagMode');
+    if (lastMode && $('#target').value === 'tag') $('#tagMode').value = lastMode;
+  }
   if (reload) {
     const n = ['partners', 'items', 'sections', 'tags'].reduce((a, k) => a + m[k].length, 0);
     toast(`マスタを読み直しました（取引先・品目・部門・メモタグ 計${n}件）`);
@@ -212,8 +243,8 @@ function onTarget() {
   fromPick.set(undefined); toPick.set(undefined);
   hideResults();
 }
-$('#target').onchange = onTarget;
-$('#tagMode').onchange = hideResults;
+$('#target').onchange = () => { sessionStorage.setItem('fts.target', $('#target').value); onTarget(); };
+$('#tagMode').onchange = () => { sessionStorage.setItem('fts.tagMode', $('#tagMode').value); hideResults(); };
 fromPick.onchange = toPick.onchange = hideResults;
 $('#swap').onclick = () => { const a = fromPick.value; fromPick.set(toPick.value); toPick.set(a); hideResults(); };
 
@@ -303,7 +334,7 @@ $('#run').onclick = (e) => busy(e.currentTarget, async () => {
   // 本番は、画面で確認した差分と一致する取引だけをサーバーが更新する
   const expected = dry ? undefined : Object.fromEntries(S.deals.filter((d) => S.selected.has(d.id)).map((d) => [d.id, d.changes]));
   const { jobId } = await call('/api/run', { spec, dealIds: ids, dryRun: dry, companyId: S.status.companyId, expected });
-  watchJob(jobId, dry ? '🧪 ドライラン' : '🛫 付け替え実行', { spec, ids });
+  watchJob(jobId, dry ? 'ドライラン' : '付け替え実行', { spec, ids });
 });
 function fieldOf(target) {
   return target === 'tag' ? 'tag_ids' : target.startsWith('partner') ? 'partner_id'
@@ -340,7 +371,7 @@ async function watchJob(jobId, title, ctx) {
       await new Promise((r) => setTimeout(r, 2000)); continue;
     }
     if (seq !== watchSeq) return;
-    $('#jobMode').textContent = j.dryRun ? '🧪 ドライラン（freee は変更していません）' : '⚠️ 本番（freee を変更）';
+    $('#jobMode').textContent = j.dryRun ? 'ドライラン（freee は変更していません）' : '本番（freee を変更）';
     $('#jobMode').classList.toggle('real', !j.dryRun);
     $('#bar').style.width = (j.total ? (j.done / j.total) * 100 : 100) + '%';
     $('#jobText').textContent = `${j.done} / ${j.total} 件` + (j.finished ? (j.halted ? '　⛔ 安全のため途中で停止しました' : j.cancelled ? '　中止しました' : '　完了') : '　処理中…');
@@ -351,14 +382,16 @@ async function watchJob(jobId, title, ctx) {
       <td>${r.changes.map(changeHtml).join('')}${r.error ? `<div class="warn">${esc(r.error)}</div>` : ''}</td></tr>`).join('');
     if (j.finished) {
       $('#jobCancel').hidden = true;
-      const acts = [`<button class="ghost" id="jaBack">← 付け替え画面へ</button>`,
+      const acts = [
+        ...(j.dryRun ? [] : ['<button class="primary" id="jaTop">トップに戻る（新しい付け替え）</button>']),
+        `<button class="ghost" id="jaBack">← 付け替え画面へ</button>`,
         '<button class="ghost" id="jaCsv">⬇ CSVログ</button>'];
       const clean = !j.halted && !j.cancelled && !j.counts.ERROR && !j.counts.UNKNOWN;
       if (j.warning) toast(j.warning, 'err');
       // ドライランが終わったら、結果の CSV を自動で保存する
       if (j.dryRun && j.kind === 'apply' && !autoSaved && j.results.length) {
         autoSaved = true;
-        downloadCsv(jobId).then((ok) => ok && toast('📥 ドライランの結果を CSV で保存しました')).catch((e) => toast(e.message, 'err'));
+        downloadCsv(jobId).then((ok) => ok && toast('ドライランの結果を CSV で保存しました')).catch((e) => toast(e.message, 'err'));
       }
       if (j.counts.STALE) toast(`${j.counts.STALE}件は確認後に内容が変わっていたため、更新していません`, 'err');
       if (j.dryRun && j.kind === 'apply' && clean && j.counts.DRY) acts.push('<button class="danger-btn" id="jaReal">⚠️ この内容で本番実行</button>');
@@ -366,12 +399,17 @@ async function watchJob(jobId, title, ctx) {
       if (!j.dryRun && j.kind === 'apply' && j.counts.OK) acts.push('<button class="ghost" id="jaUndo">↩ この実行を元に戻す</button>');
       $('#jobActions').innerHTML = acts.join('');
       $('#jaBack').onclick = () => { show('main'); if (!j.dryRun) $('#search').click(); };
+      if ($('#jaTop')) $('#jaTop').onclick = () => {
+        // 1ページ目に戻り、変更前・変更後を空にして次の付け替えを始められるようにする
+        show('main'); fromPick.set(undefined); toPick.set(undefined); $('#presetSel').value = '';
+        S.deals = []; S.selected.clear(); hideResults(); goPage(1);
+      };
       $('#jaCsv').onclick = (e) => busy(e.currentTarget, () => downloadCsv(jobId));
       if ($('#jaReal')) $('#jaReal').onclick = (e) => busy(e.currentTarget, async () => {
         const ids = j.results.filter((r) => r.status === 'DRY').map((r) => r.dealId);
         if (!(await confirmModal('⚠️ 本番実行します', `<p>ドライランで変更予定だった <b>${ids.length}件</b> を freee に反映します。</p><p class="muted">ドライランの後に内容が変わった取引は、更新せずに「要再確認」になります。</p>`, '変更する', true))) return;
         const r = await call('/api/run', { spec: ctx.spec, dealIds: ids, dryRun: false, companyId: S.status.companyId, fromRun: jobId });
-        watchJob(r.jobId, '🛫 付け替え実行', ctx);
+        watchJob(r.jobId, '付け替え実行', ctx);
       });
       if ($('#jaUndo')) $('#jaUndo').onclick = (e) => busy(e.currentTarget, () => startUndo(jobId));
       if ($('#jaRealUndo')) $('#jaRealUndo').onclick = (e) => busy(e.currentTarget, () => startUndo(ctx.undoOf, false, jobId));
@@ -384,7 +422,7 @@ async function startUndo(runId, dry = true, fromRun = undefined) {
   if (!dry && !(await confirmModal('⚠️ 元に戻します', '<p>実行時の「変更後」の値のままになっている箇所だけを「変更前」に戻します。</p>', '元に戻す', true))) return;
   try {
     const { jobId } = await call(`/api/history/${encodeURIComponent(runId)}/undo`, { dryRun: dry, companyId: S.status.companyId, fromRun });
-    watchJob(jobId, dry ? '🧪 元に戻す（ドライラン）' : '↩ 元に戻す', { undoOf: runId });
+    watchJob(jobId, dry ? '元に戻す（ドライラン）' : '元に戻す', { undoOf: runId });
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -395,7 +433,7 @@ async function loadHistory() {
   $('#histTable tbody').innerHTML = runs.map((r) => {
     const t = TARGETS.find((x) => x[0] === r.spec.target);
     const f = fieldOf(r.spec.target || 'item');
-    const kind = (r.kind === 'undo' ? '↩ 元に戻す' : '🏷 付け替え') + (r.dry_run ? '（ドライラン）' : '');
+    const kind = (r.kind === 'undo' ? '元に戻す' : '付け替え') + (r.dry_run ? '（ドライラン）' : '');
     const sum = Object.entries(r.summary).filter(([k]) => STATUS[k]).map(([k, n]) => `${STATUS[k][0]} ${n}`).join(' / ');
     return `<tr><td>${esc(new Date(r.started_at * 1000).toLocaleString('ja-JP'))}</td><td>${kind}</td>
       <td>${esc(t?.[1] || '')}：${esc(S.masters ? nameOf(f, r.spec.from) : r.spec.from)} → ${esc(S.masters ? nameOf(f, r.spec.to) : r.spec.to)}</td>
@@ -415,11 +453,12 @@ function renderPresets() {
     : '<option value="">まだプリセットはありません</option>';
   $('#presetSel').disabled = !list.length; $('#presetDel').disabled = !list.length;
   $('#presetHint').hidden = !!list.length;
-  $('#presetHint').textContent = '💡 よく使う付け替えは、変更前・変更後を選んでから名前を付けて「保存」すると、次回からここで呼び出せます。';
+  $('#presetHint').textContent = 'よく使う付け替えは、変更前・変更後を選んでから名前を付けて「保存」すると、次回からここで呼び出せます。';
   $('#presetSel').onchange = () => {
     const p = list[$('#presetSel').value]; if (!p) return;
     $('#target').value = p.spec.target; onTarget(); $('#tagMode').value = p.spec.tagMode;
-    fromPick.set(p.spec.from); toPick.set(p.spec.to); $('#presetName').value = p.name; refreshStep();
+    sessionStorage.setItem('fts.target', p.spec.target); sessionStorage.setItem('fts.tagMode', p.spec.tagMode);
+    fromPick.set(p.spec.from); toPick.set(p.spec.to); $('#presetName').value = p.name; hideResults();
   };
 }
 $('#presetSave').onclick = (e) => busy(e.currentTarget, async () => {

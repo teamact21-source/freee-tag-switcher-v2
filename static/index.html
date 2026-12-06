@@ -4,25 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="fts-token" content="{{LAUNCH_TOKEN}}">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>freee Tag Switcher v2</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="mode-dry">
 <header class="top">
   <div class="brand">
-    <span class="logo" aria-hidden="true">
-      <svg viewBox="0 0 32 32" width="30" height="30"><rect width="32" height="32" rx="9" fill="url(#lg)"/>
-        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f6bff"/><stop offset="1" stop-color="#22b8a6"/></linearGradient></defs>
-        <path d="M9 12h10l-3-3M23 20H13l3 3" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </span>
-    <div class="brand-text"><b>freee Tag Switcher</b><small>取引タグの一括付け替え</small></div>
-    <span class="ver">v2</span>
+    <span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h9l9 9-8 8-10-10z"/><circle cx="8" cy="8" r="1.3"/></svg></span>
+    <div class="brand-text"><b>Tag Switcher</b><small>freee 会計連携</small></div>
   </div>
-  <nav class="tabs">
-    <button class="tab" data-view="main">🏷 付け替え</button>
-    <button class="tab" data-view="history">🕘 履歴</button>
-    <button class="tab" data-view="settings">⚙️ 設定</button>
+  <nav class="tabs" aria-label="メインメニュー">
+    <button class="tab" data-view="main"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h9l9 9-8 8-10-10z"/><circle cx="8" cy="8" r="1.3"/></svg>タグ付け替え</button>
+    <button class="tab" data-view="history"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>実行履歴</button>
+    <button class="tab" data-view="settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h5m5 0h6M4 17h9m5 0h2"/><circle cx="11.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>連携設定</button>
   </nav>
   <div class="company"><span class="dot"></span><span id="companyLabel" class="muted">未連携</span></div>
 </header>
@@ -30,7 +25,7 @@
 <main>
   <!-- ========== 設定・連携 ========== -->
   <section id="v-settings" class="view" hidden>
-    <div class="page-head"><h1>⚙️ freee 連携</h1><p class="lead">最初の1回だけ設定します。2回目からは起動するだけで使えます。</p></div>
+    <div class="page-head"><h1>連携設定</h1><p class="lead">freee アプリを連携し、取引タグを変更する事業所を選択します。</p></div>
     <div class="settings-grid">
       <div class="card step-card">
         <div class="step-no">1</div>
@@ -46,7 +41,7 @@
         <h3>freee と連携</h3>
         <p id="linkState" class="status-line"></p>
         <div class="row">
-          <button id="authAuto" class="primary">🔗 freee と連携する</button>
+          <button id="authAuto" class="primary">freee と連携する</button>
           <button id="authOobToggle" class="ghost">コード貼り付け方式</button>
         </div>
         <div id="oobBox" class="subbox" hidden>
@@ -60,7 +55,7 @@
         <div class="step-no">3</div>
         <h3>事業所</h3>
         <p class="hint">付け替えを行う事業所を選びます。</p>
-        <select id="companySel"></select>
+        <select id="companySel" aria-label="対象事業所"></select>
         <button id="companySave" class="primary">この事業所を使う</button>
       </div>
     </div>
@@ -75,6 +70,7 @@
 
   <!-- ========== メイン（付け替え） ========== -->
   <section id="v-main" class="view" hidden>
+    <div class="page-head"><h1>取引タグの付け替え</h1></div>
     <ol class="stepper" id="stepper">
       <li data-step="1"><span>1</span>付け替え内容</li>
       <li data-step="2"><span>2</span>対象を検索</li>
@@ -82,10 +78,11 @@
       <li data-step="4"><span>4</span>結果</li>
     </ol>
 
+    <div id="page1" class="page">
     <div class="card hero">
       <div class="card-head">
-        <h2><span class="no">1</span>何を付け替える？</h2>
-        <button id="reloadMasters" class="mini ghost" title="freee で追加・変更した取引先や品目を取り込みます">🔄 マスタ再読込</button>
+        <h2><span class="no">1</span>付け替え内容</h2>
+        <button id="reloadMasters" class="mini ghost" title="freee で追加・変更した取引先や品目を取り込みます">マスタを再読込</button>
       </div>
       <div class="kind-row">
         <label>タグ種別<select id="target"></select></label>
@@ -108,9 +105,9 @@
       </div>
       <div class="preset-row">
         <div class="preset-load">
-          <span class="preset-icon">💾</span>
+          <label class="preset-label" for="presetSel">プリセット</label>
           <select id="presetSel"></select>
-          <button id="presetDel" class="icon-btn" title="選択中のプリセットを削除" aria-label="選択中のプリセットを削除">🗑</button>
+          <button id="presetDel" class="icon-btn" title="選択中のプリセットを削除" aria-label="選択中のプリセットを削除"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
         </div>
         <div class="preset-save">
           <input id="presetName" placeholder="この付け替えに名前を付けて保存">
@@ -119,9 +116,20 @@
       </div>
       <p id="presetHint" class="hint preset-hint" hidden></p>
     </div>
+    <div class="next-row">
+      <p id="specCheck" class="hint"></p>
+      <button id="toSearch" class="primary big-btn">次へ：対象の取引を検索 →</button>
+    </div>
+    </div>
+
+    <div id="page2" class="page" hidden>
+    <div class="spec-bar">
+      <div class="spec-main"><small>付け替え内容</small><div id="specText"></div></div>
+      <button id="backToSpec" class="ghost">← 付け替え内容を変更</button>
+    </div>
 
     <div class="card">
-      <div class="card-head"><h2><span class="no">2</span>どの取引から探す？</h2></div>
+      <div class="card-head"><h2><span class="no">2</span>対象の取引を検索</h2></div>
       <div class="filters">
         <label>発生日（から）<input type="date" id="startDate"></label>
         <label>発生日（まで）<input type="date" id="endDate"></label>
@@ -132,7 +140,7 @@
       </div>
       <div class="search-row">
         <label class="switch"><input type="checkbox" id="onlyMatching" checked><span class="track"></span>変更前の値を持つ取引だけ表示</label>
-        <button id="search" class="primary big-btn">🔍 検索してプレビュー</button>
+        <button id="search" class="primary big-btn">検索してプレビュー</button>
       </div>
     </div>
 
@@ -151,11 +159,12 @@
         <tbody></tbody>
       </table></div>
     </div>
+    </div>
 
     <div class="runbar" id="runbar" hidden>
       <div class="mode-switch" role="radiogroup" aria-label="実行モード">
-        <button id="modeDry" class="on" role="radio" aria-checked="true">🧪 ドライラン<small>freee は変更しない</small></button>
-        <button id="modeReal" role="radio" aria-checked="false">⚠️ 本番実行<small>freee を変更する</small></button>
+        <button id="modeDry" class="on" role="radio" aria-checked="true">ドライラン<small>freee は変更しない</small></button>
+        <button id="modeReal" role="radio" aria-checked="false">本番実行<small>freee を変更する</small></button>
       </div>
       <input type="checkbox" id="dryRun" checked hidden>
       <div class="run-summary" id="runSummary"></div>
@@ -191,7 +200,7 @@
 
   <!-- ========== 履歴 ========== -->
   <section id="v-history" class="view" hidden>
-    <div class="page-head"><h1>🕘 実行履歴</h1><p class="lead">選択中の事業所の実行記録です。本番実行はここから元に戻せます。</p></div>
+    <div class="page-head"><h1>実行履歴</h1><p class="lead">選択中の事業所の実行記録です。本番実行はここから元に戻せます。</p></div>
     <div class="card">
       <div class="tablewrap tall"><table id="histTable">
         <thead><tr><th>日時</th><th>種類</th><th>内容</th><th>結果</th><th></th></tr></thead><tbody></tbody>
