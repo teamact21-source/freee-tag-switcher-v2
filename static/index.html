@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="fts-token" content="{{LAUNCH_TOKEN}}">
+<title>freee Tag Switcher v2</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">🏷 freee Tag Switcher <span class="ver">v2</span></div>
+  <div class="who">
+    <span id="companyLabel" class="pill muted">未連携</span>
+    <button class="ghost" data-view="history">🕘 履歴</button>
+    <button class="ghost" data-view="settings">⚙️ 設定</button>
+  </div>
+</header>
+
+<main>
+  <!-- ========== 設定・連携 ========== -->
+  <section id="v-settings" class="view" hidden>
+    <h2>⚙️ freee 連携</h2>
+    <div class="card">
+      <h3>1. freee アプリの情報</h3>
+      <p class="hint">コールバックURLには次の値を登録してください：<code id="redirectUri"></code>
+        <button class="mini" id="copyRedirect">コピー</button></p>
+      <label>Client ID<input id="clientId" autocomplete="off"></label>
+      <label>Client Secret<input id="clientSecret" type="password" autocomplete="off"
+             placeholder="保存済みなら空欄のままでOK"></label>
+      <button id="saveCred">保存（Secretはキーチェーンへ）</button>
+    </div>
+    <div class="card">
+      <h3>2. 連携</h3>
+      <p id="linkState" class="hint"></p>
+      <div class="row">
+        <button id="authAuto" class="primary">🔗 freee と連携する</button>
+        <button id="authOobToggle" class="ghost">コード貼り付け方式</button>
+      </div>
+      <div id="oobBox" hidden>
+        <p class="hint">コールバックURLが <code>urn:ietf:wg:oauth:2.0:oob</code> のアプリ用です。</p>
+        <button id="authOob">認可ページを開く</button>
+        <label>認可コード<input id="oobCode" autocomplete="off"></label>
+        <button id="oobSubmit">連携する</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>3. 事業所</h3>
+      <div class="row"><select id="companySel"></select><button id="companySave">この事業所を使う</button></div>
+    </div>
+    <div class="card danger-zone">
+      <h3>保存情報</h3>
+      <div class="row">
+        <button id="logout" class="ghost">連携を解除</button>
+        <button id="forget" class="ghost danger">Client ID/Secret も含めて全部消す</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== メイン（付け替え） ========== -->
+  <section id="v-main" class="view" hidden>
+    <div class="grid">
+      <div class="card">
+        <h3>① 何を付け替える？</h3>
+        <div class="row">
+          <select id="presetSel"><option value="">— プリセットから呼び出し —</option></select>
+          <button id="presetDel" class="mini ghost" title="選択中のプリセットを削除">🗑</button>
+        </div>
+        <label>タグ種別<select id="target"></select></label>
+        <label id="tagModeWrap" hidden>メモタグの操作
+          <select id="tagMode"><option value="replace">置換</option><option value="add">追加</option><option value="remove">削除</option></select>
+        </label>
+        <label>変更前<div class="picker" id="fromPick"></div></label>
+        <div class="swap"><button id="swap" class="mini ghost" title="変更前と変更後を入れ替え">⇅</button></div>
+        <label>変更後<div class="picker" id="toPick"></div></label>
+        <div class="row"><input id="presetName" placeholder="プリセット名"><button id="presetSave" class="mini">💾 保存</button></div>
+      </div>
+      <div class="card">
+        <h3>② どの取引から探す？</h3>
+        <div class="row2">
+          <label>発生日（から）<input type="date" id="startDate"></label>
+          <label>発生日（まで）<input type="date" id="endDate"></label>
+        </div>
+        <div class="row2">
+          <label>収支<select id="type"><option value="">すべて</option><option value="income">収入</option><option value="expense">支出</option></select></label>
+          <label>決済状況<select id="status"><option value="">すべて</option><option value="unsettled">未決済</option><option value="settled">完了</option></select></label>
+        </div>
+        <label>勘定科目<div class="picker" id="accountPick"></div></label>
+        <label>備考・管理番号に含む文字<input id="keyword"></label>
+        <label class="check"><input type="checkbox" id="onlyMatching" checked> 変更前の値を持つ取引だけ表示</label>
+        <button id="search" class="primary wide">🔍 検索してプレビュー</button>
+      </div>
+    </div>
+
+    <div class="card" id="resultCard" hidden>
+      <div class="between">
+        <h3>③ 対象を確認（<span id="selCount">0</span> / <span id="hitCount">0</span> 件 選択）</h3>
+        <div class="row">
+          <input id="tableFilter" placeholder="一覧内を絞り込み">
+          <button id="selAll" class="mini ghost">全選択</button>
+          <button id="selNone" class="mini ghost">全解除</button>
+        </div>
+      </div>
+      <p id="truncNote" class="warn" hidden></p>
+      <div class="tablewrap"><table id="dealTable">
+        <thead><tr><th></th><th>発生日</th><th>取引先</th><th>金額</th><th>内容</th><th>変更内容（変更前 → 変更後）</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <div class="runbar">
+        <label class="check"><input type="checkbox" id="dryRun" checked> ドライラン（freeeは変更しない）</label>
+        <button id="run" class="danger-btn">▶ 実行</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========== 実行中・結果 ========== -->
+  <section id="v-job" class="view" hidden>
+    <h2 id="jobTitle"></h2>
+    <div class="progress"><div id="bar"></div></div>
+    <p id="jobText" class="hint"></p>
+    <div class="row"><button id="jobCancel" class="ghost">中止</button></div>
+    <div id="jobCounts" class="counts"></div>
+    <div class="tablewrap"><table id="jobTable">
+      <thead><tr><th>取引ID</th><th>発生日</th><th>結果</th><th>内容</th></tr></thead><tbody></tbody>
+    </table></div>
+    <div class="row" id="jobActions"></div>
+  </section>
+
+  <!-- ========== 履歴 ========== -->
+  <section id="v-history" class="view" hidden>
+    <div class="between"><h2>🕘 実行履歴</h2><button class="ghost" data-view="main">← 戻る</button></div>
+    <div class="tablewrap"><table id="histTable">
+      <thead><tr><th>日時</th><th>種類</th><th>内容</th><th>結果</th><th></th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
+</main>
+
+<div id="modal" class="modal" hidden><div class="modal-box">
+  <h3 id="modalTitle"></h3><div id="modalBody"></div>
+  <div class="row end"><button id="modalNo" class="ghost">キャンセル</button><button id="modalYes" class="primary">OK</button></div>
+</div></div>
+<div id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

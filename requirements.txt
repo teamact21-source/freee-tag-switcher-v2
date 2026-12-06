@@ -1,0 +1,4 @@
+flask>=3.1
+requests>=2.32
+keyring>=25
+pytest>=8
