@@ -109,6 +109,11 @@ class Client:
                              "verifier": verifier, "at": time.time()}
         return AUTH_URL + "?" + urllib.parse.urlencode(params)
 
+    def awaiting_callback(self) -> bool:
+        with self._lock:
+            return bool(self._pending and self._pending["redirect"] != OOB
+                        and time.time() - self._pending["at"] <= AUTH_TTL)
+
     def exchange_code(self, code: str, redirect_uri: str, state: str | None = None) -> None:
         with self._lock:
             p = self._pending

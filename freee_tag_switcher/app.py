@@ -5,12 +5,14 @@ import csv
 import io
 import re
 import secrets
+import time
 from functools import wraps
 from pathlib import Path
 
 from flask import Flask, Response, abort, jsonify, redirect, request
 
 from . import jobs, store, tagops
+from .lifetime import BrowserLifetime
 from .freee import OOB, AuthRequired, Client, FreeeError
 
 HOST = "127.0.0.1"
@@ -20,6 +22,7 @@ STATIC = Path(__file__).resolve().parent.parent / "static"
 
 app = Flask(__name__, static_folder=str(STATIC), static_url_path="/static")
 client = Client()
+lifetime = BrowserLifetime()
 # 起動ごとの合言葉。ページに埋め込み、API はこれが無いと受け付けない。
 # 他のサイトからローカルの API を叩かれる（CSRF）のを防ぐ。
 LAUNCH_TOKEN = secrets.token_urlsafe(32)
@@ -61,7 +64,8 @@ def api(fn):
         if not (has_session() and same(request.headers.get("X-FTS-Token"), LAUNCH_TOKEN)):
             return jsonify(error="不正なリクエストです。画面を再読み込みしてください。"), 403
         try:
-            return jsonify(fn(*a, **kw))
+            with lifetime.connected():
+                return jsonify(fn(*a, **kw))
         except AuthRequired as e:
             return jsonify(error=str(e), auth=True), 401
         except (FreeeError, tagops.SpecError, RuntimeError, ValueError) as e:
@@ -117,18 +121,33 @@ def index():
     return html.replace("{{LAUNCH_TOKEN}}", LAUNCH_TOKEN)
 
 
+@app.get("/api/browser-connection")
+def browser_connection():
+    if not (has_session() and same(request.headers.get("X-FTS-Token"), LAUNCH_TOKEN)):
+        abort(403)
+
+    def stream():
+        with lifetime.connected():
+            while True:
+                yield b": open\n\n"
+                time.sleep(1)
+
+    return Response(stream(), mimetype="text/event-stream")
+
+
 @app.get("/callback")
 def callback():
     if not has_session():  # 起動時に開いたブラウザ以外からの戻りは受け付けない
         return LOCKED_PAGE, 403
-    if request.args.get("error"):
-        return redirect("/?auth_error=" + "denied")
-    try:
-        client.exchange_code(request.args.get("code", ""), REDIRECT_URI, request.args.get("state"))
-    except Exception:  # noqa: BLE001 - 通信エラー等も含め、画面にはエラーとして返す
-        return redirect("/?auth_error=state")
-    _masters_cache.clear()
-    return redirect("/?linked=1")
+    with lifetime.connected():
+        if request.args.get("error"):
+            return redirect("/?auth_error=" + "denied")
+        try:
+            client.exchange_code(request.args.get("code", ""), REDIRECT_URI, request.args.get("state"))
+        except Exception:  # noqa: BLE001 - 通信エラー等も含め、画面にはエラーとして返す
+            return redirect("/?auth_error=state")
+        _masters_cache.clear()
+        return redirect("/?linked=1")
 
 
 # ---------------- 認証 ----------------

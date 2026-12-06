@@ -543,3 +543,15 @@ def test_csv_falls_back_to_ids_without_masters(env):
                                     "dealIds": [1], "dryRun": True}).get_json()["jobId"]
     wait(c, tok, run)
     assert ",#20,#22,,20,22" in csv_get(c, tok, run).get_data(as_text=True)
+
+
+def test_browser_lifetime_during_oauth(oauth, monkeypatch):
+    cl, _, start, _, freee = oauth
+    assert not cl.awaiting_callback()
+    start("http://127.0.0.1:8770/callback")
+    assert cl.awaiting_callback()
+    expired = freee.time.time() + freee.AUTH_TTL + 1
+    monkeypatch.setattr(freee.time, "time", lambda: expired)
+    assert not cl.awaiting_callback()
+    start(freee.OOB)
+    assert not cl.awaiting_callback()

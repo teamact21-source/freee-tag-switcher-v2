@@ -118,12 +118,13 @@ def _run(client: Client, job: Job, plan_for) -> None:
     try:
         _loop(client, job, plan_for)
     finally:
-        with job._lock:
-            job.finished = True
         try:
             store.set_summary(job.id, job.view()["counts"] | {"halted": job.halted, "cancelled": job.cancel})
         except Exception:  # noqa: BLE001
             job.warning = "履歴の保存に失敗しました。"
+        finally:
+            with job._lock:
+                job.finished = True
 
 
 def _loop(client: Client, job: Job, plan_for) -> None:

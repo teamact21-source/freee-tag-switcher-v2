@@ -1,6 +1,21 @@
 'use strict';
 // freee Tag Switcher v2 — フロント
 const TOKEN = document.querySelector('meta[name="fts-token"]').content;
+// ページを復元した場合も、新しい接続として数える。
+let disconnectBrowser;
+window.addEventListener('pageshow', () => {
+  if ('SharedWorker' in window) {
+    const worker = new SharedWorker('/static/browser-connection.js', TOKEN);
+    worker.port.postMessage({token: TOKEN});
+    disconnectBrowser = () => worker.port.postMessage({closed: true});
+  } else {
+    const worker = new Worker('/static/browser-connection.js');
+    worker.postMessage({token: TOKEN});
+    disconnectBrowser = () => worker.terminate();
+  }
+});
+window.addEventListener('pagehide', () => disconnectBrowser?.());
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
